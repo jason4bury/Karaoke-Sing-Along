@@ -537,7 +537,8 @@ Find shows only the songs with all the words you type (title, artist, type or fi
 
 SINGING
 Sing now (or double-click a song) starts it straight away. Play pauses and carries on; Stop ends the song; the arrows jump 10 seconds back or on, and the bar under the screen goes to any part of the song. The volume slider sets how loud it is.
-Keys: Space pauses and plays, Left and Right jump 10 seconds, F11 opens or closes the sing screen.
+If the words light up a little too late or too early, Words sooner and Words later move them 0.2 seconds at a time (or press ] and [); it's remembered for that song. Words with only line times (most from Get words) light up a line at a time at a guessed speed, so they can't follow the singer exactly; words with word times light up word by word.
+Keys: Space pauses and plays, Left and Right jump 10 seconds, ] and [ move the words sooner or later, F11 opens or closes the sing screen.
 
 KARAOKE NIGHT
 Add to queue... asks who's singing (names you've used before are a click away) and puts them in the queue. Play next starts the singer at the top; when a song ends the screen shows who's next. Tick "Start the next song by itself" and it starts 10 seconds later on its own. Up and Down change the order, Remove takes one out, and Clear queue empties it. The queue is kept if you close the app.
@@ -1305,10 +1306,26 @@ public static class Lyrics {
             double last = ln.Words[ln.Words.Count - 1].T;
             if (ln.SungEnd <= last) ln.SungEnd = Math.Min(ln.End, last + Math.Max(400, Math.Min(1500, ln.Words[ln.Words.Count - 1].Text.Trim().Length * 160)));
         } else {
-            double guess = Math.Max(1500, ln.Text.Length * 110);
-            ln.SungEnd = ln.Start + Math.Max(300, Math.Min(guess, ln.End - ln.Start - 150));
+            // Only line times: guess how long the line takes to sing from its syllables (about 4 a second).
+            // When the next line follows soon after, the singer usually fills most of the gap, so use that.
+            double guess = Math.Max(900, Syllables(ln.Text) * 250);
+            double gap = ln.End - ln.Start;
+            double sung = gap <= guess * 1.6 ? gap * 0.9 : guess;
+            ln.SungEnd = ln.Start + Math.Max(300, Math.Min(sung, gap - 150));
         }
         if (ln.SungEnd > ln.End) ln.SungEnd = ln.End;
+    }
+
+    /// <summary>About how many syllables a line has (groups of vowels in each word).</summary>
+    public static int Syllables(string text) {
+        int n = 0;
+        foreach (string w in Regex.Split(text.ToLowerInvariant(), @"[^\p{L}\p{N}']+")) {
+            if (w.Length == 0) continue;
+            int k = Regex.Matches(w, "[aeiouyàáâãäåèéêëìíîïòóôõöùúûüý]+").Count;
+            if (k > 1 && w.EndsWith("e") && !w.EndsWith("le")) k--;
+            n += Math.Max(1, k);
+        }
+        return n;
     }
 
     // ------------------------------------------------------------------ MIDI / KAR
@@ -1559,7 +1576,7 @@ function Read-Known {
     if (-not (Test-Path -LiteralPath $script:KnownPath)) { return }
     try {
         $j = Get-Content -LiteralPath $script:KnownPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        foreach ($p in $j.PSObject.Properties) { $script:Known[$p.Name] = @{ Fav = [bool]$p.Value.Fav; Plays = [int]$p.Value.Plays; Last = [string]$p.Value.Last } }
+        foreach ($p in $j.PSObject.Properties) { $script:Known[$p.Name] = @{ Fav = [bool]$p.Value.Fav; Plays = [int]$p.Value.Plays; Last = [string]$p.Value.Last; Shift = [int]$p.Value.Shift } }
     } catch { Write-AppLog "songs.json couldn't be read: $($_.Exception.Message)" }
 }
 
@@ -1567,7 +1584,8 @@ function Save-Known {
     <# Writes favourites and plays; with -Song, that song's entry is brought up to date first. #>
     param([KpCore.Song]$Song)
     if ($Song) {
-        if ($Song.Favourite -or $Song.Plays -gt 0) { $script:Known[$Song.Key] = @{ Fav = $Song.Favourite; Plays = $Song.Plays; Last = $Song.LastSung } }
+        $shift = if ($script:Known.ContainsKey($Song.Key)) { [int]$script:Known[$Song.Key].Shift } else { 0 }
+        if ($Song.Favourite -or $Song.Plays -gt 0 -or $shift) { $script:Known[$Song.Key] = @{ Fav = $Song.Favourite; Plays = $Song.Plays; Last = $Song.LastSung; Shift = $shift } }
         elseif ($script:Known.ContainsKey($Song.Key)) { $script:Known.Remove($Song.Key) }
     }
     $o = [ordered]@{}
@@ -1854,7 +1872,8 @@ function Start-Song {
     foreach ($p in @($f.Media, $f.Words)) { if ($p -and -not (Test-Path -LiteralPath $p)) { throw "This file isn't there any more:`n$p`n`nLook again reads the folders again." } }
     $n = @{ Song = $Song; Singer = $Singer; Kind = $Song.Kind; Lines = $null; Cdg = $null; Length = 0.0; Paused = $false; PausedAt = 0.0
             Index = -1; Shown = -99; Dots = $null; Counted = $false; Started = Get-Date; Banner = $true; MidiSeen = $false
-            Who = $(if ($Singer) { "$Singer is singing" } else { '' }) }
+            Who = $(if ($Singer) { "$Singer is singing" } else { '' })
+            Shift = $(if ($script:Known.ContainsKey($Song.Key)) { [double]$script:Known[$Song.Key].Shift } else { 0.0 }) }
     switch ($Song.Kind) {
         'MIDI' {
             if (-not (Test-Path -LiteralPath $script:TempDir)) { New-Item -ItemType Directory -Path $script:TempDir -Force | Out-Null }
@@ -1979,7 +1998,7 @@ function Update-Playing {
     switch ($n.Kind) {
         'CD+G' { if ($n.Cdg.AdvanceTo($t)) { $script:CdgBitmap.WritePixels($script:CdgRect, $n.Cdg.Frame, 1200, 0) } }
         'Video' { }
-        default { Update-Words $t }
+        default { Update-Words ($t + $n.Shift) }
     }
     if ($n.Banner -and ((Get-Date) - $n.Started).TotalSeconds -gt 7) { $n.Banner = $false; Set-StageShown 'SBanner' $false }
     if (-not $n.Counted -and $n.Length -gt 0 -and $t -ge [Math]::Min(30000, $n.Length * 0.5)) { Add-Play $n.Song }
@@ -1991,6 +2010,26 @@ function Update-Playing {
         $script:SettingBar = $false
     }
     $ui.TxtTime.Text = '{0} / {1}' -f (Format-Time $t), (Format-Time $n.Length)
+}
+
+function Move-Words([int]$By) {
+    <# Words sooner (+) or later (-) for the song that's playing, in milliseconds; remembered for that song. #>
+    $n = $script:Now
+    if (-not $n -or $n.Kind -in 'CD+G', 'Video') { Show-WordsShift; return }
+    $n.Shift = [Math]::Max(-5000, [Math]::Min(5000, $n.Shift + $By))
+    $k = $n.Song.Key
+    if (-not $script:Known.ContainsKey($k)) { $script:Known[$k] = @{ Fav = $n.Song.Favourite; Plays = $n.Song.Plays; Last = $n.Song.LastSung; Shift = 0 } }
+    $script:Known[$k].Shift = [int]$n.Shift
+    Save-Known -Song $n.Song
+    Show-WordsShift
+}
+
+function Show-WordsShift {
+    $n = $script:Now
+    if (-not $n) { Set-Status 'Start a song first, then move its words sooner or later.'; return }
+    if ($n.Kind -in 'CD+G', 'Video') { Set-Status "The words of $($n.Kind) songs are part of the picture, so they can't be moved." 'Warn'; return }
+    if ($n.Shift -eq 0) { Set-Status 'Words back in their own timing for this song.'; return }
+    Set-Status ('Words {0:0.0} s {1} for this song (remembered for next time).' -f ([Math]::Abs($n.Shift) / 1000), $(if ($n.Shift -gt 0) { 'sooner' } else { 'later' }))
 }
 
 function Format-Time([double]$Ms) {
@@ -2016,6 +2055,8 @@ function Show-NowPlaying {
         $script:SettingBar = $true; $ui.SldSeek.Value = 0; $script:SettingBar = $false
     }
     foreach ($b in 'BtnStop', 'BtnBack', 'BtnFwd', 'SldSeek') { $ui[$b].IsEnabled = [bool]$n }
+    # CD+G and video words are part of the picture, so only lyrics and MIDI words can be moved
+    foreach ($b in 'BtnWordsSooner', 'BtnWordsLater') { $ui[$b].IsEnabled = [bool]($n -and $n.Kind -notin 'CD+G', 'Video') }
 }
 
 function Start-NextInQueue {
@@ -2281,6 +2322,8 @@ function Switch-SingScreen {
             'Space' { Invoke-Safely { Invoke-Play }; $e.Handled = $true }
             'Left' { Invoke-Safely { Move-Position ((Get-Position) - 10000) }; $e.Handled = $true }
             'Right' { Invoke-Safely { Move-Position ((Get-Position) + 10000) }; $e.Handled = $true }
+            'OemCloseBrackets' { Invoke-Safely { Move-Words 200 }; $e.Handled = $true }
+            'OemOpenBrackets' { Invoke-Safely { Move-Words -200 }; $e.Handled = $true }
         }
     })
     $w.Add_MouseDoubleClick({ $this.Close() })
@@ -2482,6 +2525,8 @@ STYLES
                 <Button x:Name="BtnStop" Style="{StaticResource Icon}" Content="&#xE71A;" ToolTip="Stop the song"/>
                 <Button x:Name="BtnBack" Content="&#x2212;10 s" Padding="10,6" Margin="0,0,6,0" ToolTip="Back 10 seconds (Left)"/>
                 <Button x:Name="BtnFwd" Content="+10 s" Padding="10,6" Margin="0,0,6,0" ToolTip="On 10 seconds (Right)"/>
+                <Button x:Name="BtnWordsSooner" Content="Words sooner" Padding="10,6" Margin="10,0,6,0" ToolTip="If the words light up too late, bring them 0.2 seconds sooner (]). Remembered for this song."/>
+                <Button x:Name="BtnWordsLater" Content="Words later" Padding="10,6" Margin="0,0,6,0" ToolTip="If the words light up too early, make them 0.2 seconds later ([). Remembered for this song."/>
               </StackPanel>
             </DockPanel>
           </StackPanel>
@@ -2567,7 +2612,7 @@ try {
     $ui = @{}
     foreach ($n in 'ImgLogo', 'TxtSummary', 'BtnWords', 'BtnSing', 'BtnRescan', 'BtnLook', 'BtnHelp', 'BtnAbout', 'TxtStatus', 'LstTabs', 'CmbSort', 'BtnClearFind', 'TxtFind', 'TxtFindHint',
                    'WorkPanel', 'WorkLabel', 'BtnStopWork', 'TxtNoFolders', 'LstFolders', 'BtnAddFolder', 'BtnRemoveFolder', 'CmbNames', 'BtnSingNow', 'BtnAddQueue', 'BtnSurprise', 'BtnShowFile',
-                   'TxtNoSongs', 'LstSongs', 'StageHost', 'TxtTime', 'TxtNowTitle', 'TxtNowSinger', 'SldSeek', 'SldVolume', 'BtnPlay', 'TxtPlayIcon', 'TxtPlayWord', 'BtnStop', 'BtnBack', 'BtnFwd',
+                   'TxtNoSongs', 'LstSongs', 'StageHost', 'TxtTime', 'TxtNowTitle', 'TxtNowSinger', 'SldSeek', 'SldVolume', 'BtnPlay', 'TxtPlayIcon', 'TxtPlayWord', 'BtnStop', 'BtnBack', 'BtnFwd', 'BtnWordsSooner', 'BtnWordsLater',
                    'ChkAutoNext', 'TxtQueueCount', 'BtnPlayNext', 'BtnUp', 'BtnDown', 'BtnRemoveQueue', 'BtnClearQueue', 'TxtNoQueue', 'LstQueue') { $ui[$n] = $window.FindName($n) }
     $script:UI = $ui
     $ui.ImgLogo.Source = Get-AssetImage 'Karaoke-Sing-Along.png'
@@ -2639,6 +2684,8 @@ try {
     $ui.BtnStop.Add_Click({ Invoke-Safely { Stop-Song } })
     $ui.BtnBack.Add_Click({ Invoke-Safely { Move-Position ((Get-Position) - 10000) } })
     $ui.BtnFwd.Add_Click({ Invoke-Safely { Move-Position ((Get-Position) + 10000) } })
+    $ui.BtnWordsSooner.Add_Click({ Invoke-Safely { Move-Words 200 } })
+    $ui.BtnWordsLater.Add_Click({ Invoke-Safely { Move-Words -200 } })
     $ui.SldSeek.AddHandler([Windows.Controls.Primitives.Thumb]::DragStartedEvent, [Windows.Controls.Primitives.DragStartedEventHandler]{ $script:Dragging = $true })
     $ui.SldSeek.AddHandler([Windows.Controls.Primitives.Thumb]::DragCompletedEvent, [Windows.Controls.Primitives.DragCompletedEventHandler]{ $script:Dragging = $false; Invoke-Safely { Move-Position ($ui.SldSeek.Value * 1000) } })
     $ui.SldSeek.Add_ValueChanged({ if (-not $script:SettingBar -and -not $script:Dragging -and $script:Now) { Invoke-Safely { Move-Position ($ui.SldSeek.Value * 1000) } } })
@@ -2670,6 +2717,8 @@ try {
             'Left' { if ($script:Now) { Invoke-Safely { Move-Position ((Get-Position) - 10000) }; $e.Handled = $true } }
             'Right' { if ($script:Now) { Invoke-Safely { Move-Position ((Get-Position) + 10000) }; $e.Handled = $true } }
             'F11' { Invoke-Safely { Switch-SingScreen }; $e.Handled = $true }
+            'OemCloseBrackets' { if ($script:Now) { Invoke-Safely { Move-Words 200 }; $e.Handled = $true } }
+            'OemOpenBrackets' { if ($script:Now) { Invoke-Safely { Move-Words -200 }; $e.Handled = $true } }
         }
     })
 

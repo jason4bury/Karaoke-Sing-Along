@@ -20,7 +20,7 @@ Karaoke Sing-Along is a PowerShell/WPF tool for a karaoke night at home: it play
 - **Your song list**: add your karaoke folders (subfolders are read too) and it lists every song by title and artist, from names like `SF001-01 - Artist - Title` (disc and track codes are left out; **Names** handles `Title - Artist` too). **Find** with **Clear**, sort by artist, title, most sung or type, **Favourites**, **Recently sung**, **Sing-along** and **Surprise me**.
 - **Karaoke night queue**: **Add to queue...** asks who's singing (names used before are a click away). When a song ends the screen shows who's next; **Play next** starts them, or tick **Start the next song by itself**. Up, Down, Remove and Clear queue; the queue is kept if you close the app.
 - **Sing screen**: the words full screen on a second screen or TV, so the singer sees only the words.
-- Play, pause, stop, jump 10 seconds either way or anywhere with the bar, and volume. Keys: **Space**, **Left**, **Right**, **F11**.
+- Play, pause, stop, jump 10 seconds either way or anywhere with the bar, and volume. **Words sooner** and **Words later** nudge the words 0.2 seconds at a time if they light up too late or too early, remembered for each song. Keys: **Space**, **Left**, **Right**, **]** and **[**, **F11**.
 - Big libraries are fine: the list is remembered, so it's there at once while the folders are read again in the background, and songs on a NAS that's switched off stay listed.
 - Remembers the window's size and place; light and dark looks (or follow Windows), Help and an About box.
 
@@ -59,7 +59,7 @@ Double-click **Build.cmd** in the repo folder. It reads `build.json`, checks eve
 4. No karaoke files? Press **Get words...** (top right), keep the suggested words folder or pick another, then pick your music folder. When it's done, the **Sing-along** tab lists the songs it found words for.
 5. For a karaoke night, pick a song and press **Add to queue...** for each singer, then **Play next**. **Sing screen** puts the words full screen on the TV.
 
-Keys: **Space** play or pause, **Left** and **Right** jump 10 seconds, **F11** opens or closes the sing screen, **Esc** closes it.
+Keys: **Space** play or pause, **Left** and **Right** jump 10 seconds, **]** and **[** move the words sooner or later, **F11** opens or closes the sing screen, **Esc** closes it.
 
 ## ⚙️ Configuration
 
@@ -67,7 +67,7 @@ Keys: **Space** play or pause, **Left** and **Right** jump 10 seconds, **F11** o
 
 - `settings.json`: your karaoke folders, the words folder and music folder for Get words, how files are named, the volume, singers' names, the look and the window.
 - `library.json`: the songs found last time, so the list is there at once.
-- `songs.json`: favourites, and how often and when each song was sung.
+- `songs.json`: favourites, how often and when each song was sung, and any Words sooner / later setting.
 - `queue.json`: the karaoke night queue.
 - `words-not-found.txt`: songs Get words found no words for, so it doesn't ask again for 30 days (delete it to ask again sooner).
 - `Karaoke Sing-Along.log`: what was played and anything that went wrong.
