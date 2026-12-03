@@ -168,11 +168,11 @@ function Test-DarkLook {
 }
 $script:Dark = Test-DarkLook
 $script:Palette = if ($script:Dark) {
-    @{ Page = '#181014'; Card = '#21161C'; Line = '#3A2830'; Ink = '#F6EAF0'; Soft = '#B49AA6'; Accent = '#F0558E'; AccentInk = '#FFFFFF'
-       Field = '#140D11'; Hover = '#2C1D25'; Select = '#4A2338'; Good = '#4CC38A'; Warn = '#E8A93E'; Bad = '#FF7A7A'; Gold = '#3DD8F0'; Band = '#1C1318' }
+    @{ Page = '#151313'; Card = '#1E1B1B'; Line = '#352E2E'; Ink = '#F2EDED'; Soft = '#ABA1A1'; Accent = '#E53935'; AccentInk = '#FFFFFF'
+       Field = '#121010'; Hover = '#282323'; Select = '#4A2424'; Good = '#4CC38A'; Warn = '#E8A93E'; Bad = '#FF7A7A'; Gold = '#3DD8F0'; Band = '#1A1717' }
 } else {
-    @{ Page = '#FBF5F7'; Card = '#FFFFFF'; Line = '#EBD9E0'; Ink = '#26161D'; Soft = '#6E5560'; Accent = '#C2185B'; AccentInk = '#FFFFFF'
-       Field = '#FFFFFF'; Hover = '#FBEEF3'; Select = '#F8D9E5'; Good = '#1E8A57'; Warn = '#9A5B00'; Bad = '#B3261E'; Gold = '#0B8FA8'; Band = '#F5E9EE' }
+    @{ Page = '#F7F5F5'; Card = '#FFFFFF'; Line = '#E3DCDC'; Ink = '#1F1A1A'; Soft = '#625858'; Accent = '#C62828'; AccentInk = '#FFFFFF'
+       Field = '#FFFFFF'; Hover = '#F8EEEE'; Select = '#F6D9D9'; Good = '#1E8A57'; Warn = '#9A5B00'; Bad = '#B3261E'; Gold = '#0B8FA8'; Band = '#F1ECEC' }
 }
 $script:BrushConv = New-Object Windows.Media.BrushConverter
 function Get-Brush([string]$Key) { return $script:BrushConv.ConvertFromString($script:Palette[$Key]) }
@@ -1674,7 +1674,7 @@ $script:StageXaml = @'
 <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" ClipToBounds="True">
   <Grid.Background>
     <RadialGradientBrush GradientOrigin="0.5,0.25" Center="0.5,0.4" RadiusX="0.85" RadiusY="0.95">
-      <GradientStop Color="#3A0B2A" Offset="0"/><GradientStop Color="#0A0510" Offset="1"/>
+      <GradientStop Color="#3A0B10" Offset="0"/><GradientStop Color="#0A0608" Offset="1"/>
     </RadialGradientBrush>
   </Grid.Background>
   <Rectangle x:Name="SVideo" Visibility="Collapsed"/>
@@ -1682,19 +1682,19 @@ $script:StageXaml = @'
   <Viewbox Stretch="Uniform">
     <Grid Width="1280" Height="720">
       <StackPanel x:Name="SLyrics" VerticalAlignment="Center" Margin="60,0" Visibility="Collapsed">
-        <Viewbox StretchDirection="DownOnly" Height="62"><TextBlock x:Name="SPrev" FontFamily="Segoe UI" FontSize="40" Foreground="#8A7080"/></Viewbox>
+        <Viewbox StretchDirection="DownOnly" Height="62"><TextBlock x:Name="SPrev" FontFamily="Segoe UI" FontSize="40" Foreground="#857275"/></Viewbox>
         <TextBlock x:Name="SDots" FontFamily="Segoe UI Symbol" FontSize="34" Foreground="#3DE0F5" HorizontalAlignment="Center" Height="58" Margin="0,8,0,0"/>
         <Viewbox StretchDirection="DownOnly" Height="112"><TextBlock x:Name="SCur" FontFamily="Segoe UI" FontSize="76" FontWeight="SemiBold" Foreground="White"/></Viewbox>
-        <Viewbox StretchDirection="DownOnly" Height="84" Margin="0,14,0,0"><TextBlock x:Name="SNext1" FontFamily="Segoe UI" FontSize="56" Foreground="#F3E6EE"/></Viewbox>
-        <Viewbox StretchDirection="DownOnly" Height="72" Margin="0,6,0,0"><TextBlock x:Name="SNext2" FontFamily="Segoe UI" FontSize="48" Foreground="#B79CAA"/></Viewbox>
+        <Viewbox StretchDirection="DownOnly" Height="84" Margin="0,14,0,0"><TextBlock x:Name="SNext1" FontFamily="Segoe UI" FontSize="56" Foreground="#F4ECEC"/></Viewbox>
+        <Viewbox StretchDirection="DownOnly" Height="72" Margin="0,6,0,0"><TextBlock x:Name="SNext2" FontFamily="Segoe UI" FontSize="48" Foreground="#B8A5A7"/></Viewbox>
       </StackPanel>
       <StackPanel x:Name="SCard" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="80,0">
         <TextBlock x:Name="SCardTop" FontFamily="Segoe UI" FontSize="36" FontWeight="SemiBold" Foreground="#3DE0F5" HorizontalAlignment="Center"/>
         <Viewbox StretchDirection="DownOnly" MaxWidth="1100" MaxHeight="130" Margin="0,6,0,0"><TextBlock x:Name="SCardTitle" FontFamily="Segoe UI" FontSize="88" FontWeight="SemiBold" Foreground="White"/></Viewbox>
-        <Viewbox StretchDirection="DownOnly" MaxWidth="1100" MaxHeight="70" Margin="0,8,0,0"><TextBlock x:Name="SCardArtist" FontFamily="Segoe UI" FontSize="44" Foreground="#D9C6D0"/></Viewbox>
-        <TextBlock x:Name="SCardBottom" FontFamily="Segoe UI" FontSize="30" Foreground="#B79CAA" HorizontalAlignment="Center" Margin="0,40,0,0"/>
+        <Viewbox StretchDirection="DownOnly" MaxWidth="1100" MaxHeight="70" Margin="0,8,0,0"><TextBlock x:Name="SCardArtist" FontFamily="Segoe UI" FontSize="44" Foreground="#D8C9CA"/></Viewbox>
+        <TextBlock x:Name="SCardBottom" FontFamily="Segoe UI" FontSize="30" Foreground="#B8A5A7" HorizontalAlignment="Center" Margin="0,40,0,0"/>
       </StackPanel>
-      <Border x:Name="SBanner" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,26,0,0" CornerRadius="26" Background="#C0280A1E" Padding="28,10" Visibility="Collapsed">
+      <Border x:Name="SBanner" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,26,0,0" CornerRadius="26" Background="#C02A0A0E" Padding="28,10" Visibility="Collapsed">
         <TextBlock x:Name="SBannerText" FontFamily="Segoe UI" FontSize="30" FontWeight="SemiBold" Foreground="White"/>
       </Border>
     </Grid>
@@ -2457,7 +2457,7 @@ STYLES
       <!-- Stage, controls and queue -->
       <Grid Grid.Column="2">
         <Grid.RowDefinitions><RowDefinition Height="*" MinHeight="260"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <Border x:Name="StageFrame" CornerRadius="8" ClipToBounds="True" Background="#0A0510" BorderBrush="{Line}" BorderThickness="1">
+        <Border x:Name="StageFrame" CornerRadius="8" ClipToBounds="True" Background="#0A0608" BorderBrush="{Line}" BorderThickness="1">
           <Border x:Name="StageHost" CornerRadius="8"/>
         </Border>
         <Border Grid.Row="1" Style="{StaticResource Card}" Padding="14,10" Margin="0,10,0,0">
