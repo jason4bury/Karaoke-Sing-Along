@@ -1,0 +1,21 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), with versions numbered
+`<major>.<minor>` and a two-digit minor (v1.00, v1.01 ... v1.10) to match the release folder names.
+
+## [Unreleased]
+
+## [1.00] - 2026-12-03
+First release.
+
+### Added
+- Plays CD+G songs (MP3+G: a .cdg with its .mp3, or both in a .zip), drawing the karaoke pictures and words as a karaoke machine does.
+- Plays LRC lyrics with their music, word by word when the LRC has word times, line by line when it doesn't; shows the line before and the next two, with count-in dots after a break.
+- Plays MIDI karaoke (.kar, and .mid files with words) through Windows' own MIDI sound, and karaoke videos.
+- Song list from your karaoke folders, with titles and artists from the file names (disc and track codes left out; Artist - Title or Title - Artist), Find with Clear, Sort, Favourites, Recently sung and Surprise me.
+- Karaoke night queue: Add to queue asks who's singing (with names used before), Next up on the screen between songs, Play next or start by itself after 10 seconds, Up, Down, Remove and Clear queue; kept between runs.
+- Sing screen: the words full screen on a second screen or TV.
+- Play, pause, stop, jump 10 seconds, a bar to go anywhere in the song, volume, and keys (Space, Left, Right, F11).
+- Remembers the song list so it shows at once, reads the folders again in the background, and keeps songs from a folder that can't be reached.
+- Remembers the window's size and place; light and dark looks (or follow Windows), Help and an About box.

@@ -1,0 +1,21 @@
+{
+  "AppName": "Karaoke Player",
+  "EntryScript": "src\\Karaoke-Player.ps1",
+  "Icon": "assets\\Karaoke-Player.ico",
+  "Side": "Home",
+  "Description": "PowerShell/WPF tool for playing karaoke files",
+  "RequireAdmin": false,
+  "Release": {
+    "Files": {
+      "Karaoke-Player.ps1": "src\\Karaoke-Player.ps1",
+      "New-KaraokePlayerShortcut.ps1": "src\\New-KaraokePlayerShortcut.ps1",
+      "Karaoke Player.cmd": "release\\Karaoke Player.cmd",
+      "assets\\Karaoke-Player.ico": "assets\\Karaoke-Player.ico",
+      "assets\\Karaoke-Player.png": "assets\\Karaoke-Player.png",
+      "README.md": "README.md",
+      "CHANGELOG.md": "CHANGELOG.md",
+      "LICENSE": "LICENSE"
+    },
+    "Shortcut": "New-KaraokePlayerShortcut.ps1"
+  }
+}

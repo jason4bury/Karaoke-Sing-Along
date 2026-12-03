@@ -1,0 +1,2276 @@
+﻿<#
+.SYNOPSIS
+    Karaoke Player - Sing along to your karaoke files: CD+G, LRC lyrics with music, MIDI karaoke and karaoke videos.
+
+.DESCRIPTION
+    PowerShell/WPF tool for playing karaoke files.
+
+    Plays CD+G songs (MP3+G: a .cdg beside its .mp3, or both in a zip), LRC lyrics beside
+    their music (with word-by-word timing when the LRC has it), MIDI karaoke (.kar, or .mid
+    with words) and karaoke videos. Keeps a queue of singers for a karaoke night and has a
+    full-screen sing screen for a TV or second screen.
+
+    Project layout (house style):
+        <project>\Source\               the git repo (this script is in Source\src\)
+        <project>\Source\assets\        icon (.ico) and logo (.png)
+        <project>\Builds\               "Karaoke Player v<version>\" release folders, their zips and
+                                        "Karaoke Player.lnk", made by Build.cmd (no exe)
+    Settings and data: %APPDATA%\Karaoke Player
+
+.NOTES
+    Author:    Jason Rhodes
+    Copyright: (c) 2026 Jason Rhodes - MIT licence (see LICENSE)
+    Version:   see $script:AppVersion below and CHANGELOG.md
+    Runs in Windows PowerShell 5.1 on an STA thread (WPF needs it).
+#>
+
+#Requires -Version 5.1
+
+$ErrorActionPreference = 'Stop'
+
+# The version lives here and in CHANGELOG.md; Build.cmd stops if they disagree.
+# Two-digit minor: 1.00, 1.01 ... 1.10. The release folder is "Karaoke Player v<version>".
+$script:AppName     = 'Karaoke Player'
+$script:AppVersion  = '1.00'
+$script:Description = 'PowerShell/WPF tool for playing karaoke files'
+$script:Copyright   = 'Copyright (c) 2026 Jason Rhodes'
+$script:RepoUrl     = 'https://github.com/jason4bury/Karaoke-Player'
+$script:IsPrivate   = $false   # private tools keep their data in <project>\Data, inside the vault
+$script:AppId       = 'jason4bury.Karaoke-Player'   # taskbar ID; the shortcut made by New-KaraokePlayerShortcut.ps1 uses the same one
+
+# ---------------------------------------------------------------------------
+#  Where is everything? No exe: this script runs from Source\src\ (while
+#  developing) or from a release folder, Builds\Karaoke Player v<version>\ (or
+#  wherever the release zip was unpacked), with assets\ beside it.
+# ---------------------------------------------------------------------------
+# WPF needs an STA thread. Started any other way, restart in Windows PowerShell with -STA.
+if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    Start-Process -FilePath $ps -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
+    return
+}
+
+# One taskbar button with the tool's own icon (not PowerShell's), and pinning it pins the tool.
+try {
+    Add-Type -Namespace 'HomeTool' -Name 'Shell' -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string appId);'
+    [void][HomeTool.Shell]::SetCurrentProcessExplicitAppUserModelID($script:AppId)
+} catch { Write-Verbose "No taskbar ID: $($_.Exception.Message)" }
+
+$script:ProgramDir = Split-Path -Parent $PSCommandPath
+$script:AssetsDir  = @((Join-Path $script:ProgramDir 'assets'), (Join-Path (Split-Path -Parent $script:ProgramDir) 'assets')) |
+    Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $script:AssetsDir) { $script:AssetsDir = Join-Path $script:ProgramDir 'assets' }
+
+function Get-DataDir {
+    <# Public tools: %APPDATA%\<App Name>. Private tools: <project>\Data, beside Source\ and
+       Builds\, so nothing is written to the unencrypted drive. Never inside Source\ (keeps
+       personal data out of git) or a release folder (each version has its own, so data kept
+       there would be left behind by the next version). #>
+    if (-not $script:IsPrivate) { return (Join-Path $env:APPDATA $script:AppName) }
+    $up = Split-Path -Parent $script:ProgramDir
+    # Source\src\<script> or Builds\<App> v<x.yy>\<script>: <project> is two levels up.
+    if (@('Source', 'Builds') -contains (Split-Path -Leaf $up)) { return (Join-Path (Split-Path -Parent $up) 'Data') }
+    return (Join-Path $script:ProgramDir 'Data')   # an unpacked release zip somewhere else
+}
+$script:DataDir      = Get-DataDir
+$script:SettingsPath = Join-Path $script:DataDir 'settings.json'
+$script:LogPath      = Join-Path $script:DataDir "$($script:AppName).log"
+$script:LibraryPath  = Join-Path $script:DataDir 'library.json'   # the songs found last time (so the list is there at once)
+$script:KnownPath    = Join-Path $script:DataDir 'songs.json'     # favourites and how often each song was sung
+$script:QueuePath    = Join-Path $script:DataDir 'queue.json'     # the karaoke-night queue
+$script:TempDir      = Join-Path $env:TEMP $script:AppName         # songs unpacked from zips, MIDI copies
+if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
+
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.IO.Compression, System.IO.Compression.FileSystem
+
+# ---------------------------------------------------------------------------
+#  Small helpers
+# ---------------------------------------------------------------------------
+function Write-AppLog {
+    param([string]$Message)
+    try { Add-Content -LiteralPath $script:LogPath -Value ('{0}  {1}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $Message) -Encoding UTF8 }
+    catch { Write-Verbose "Couldn't write the log: $($_.Exception.Message)" }
+}
+
+function Get-AssetImage {
+    <# A frozen BitmapImage for a WPF Image or window Icon, or $null if the asset is missing. #>
+    param([string]$Name)
+    $path = Join-Path $script:AssetsDir $Name
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    $img = New-Object Windows.Media.Imaging.BitmapImage
+    $img.BeginInit()
+    $img.StreamSource = New-Object IO.MemoryStream (, [IO.File]::ReadAllBytes($path))
+    $img.CacheOption = 'OnLoad'
+    $img.EndInit(); $img.Freeze()
+    return $img
+}
+
+function Get-AppIcon {
+    <# The window icon as a BitmapFrame of the whole .ico, so the taskbar gets its big, solid sizes. #>
+    $path = Join-Path $script:AssetsDir 'Karaoke-Player.ico'
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try {
+        $dec = New-Object Windows.Media.Imaging.IconBitmapDecoder ((New-Object IO.MemoryStream (, [IO.File]::ReadAllBytes($path))), 'None', 'OnLoad')
+        return ($dec.Frames | Sort-Object { $_.PixelWidth } -Descending | Select-Object -First 1)
+    } catch { return (Get-AssetImage 'Karaoke-Player.ico') }
+}
+
+function Get-AppSetting {
+    <# Settings from settings.json in the data folder, with the defaults for anything unset. #>
+    $s = [ordered]@{
+        Look = 'Light'
+        Folders = @()            # karaoke folders
+        TitleFirst = 'False'     # file names are "Title - Artist" (True) or "Artist - Title" (False)
+        Volume = '80'
+        AutoNext = 'False'       # start the next queued song by itself
+        Singers = @()            # names used before, newest first
+        Window = ''              # where the window was last: left,top,width,height,maximised
+    }
+    if (Test-Path -LiteralPath $script:SettingsPath) {
+        try {
+            $j = Get-Content -LiteralPath $script:SettingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($p in $j.PSObject.Properties) {
+                if (-not $s.Contains($p.Name)) { continue }
+                if ($p.Name -in 'Folders', 'Singers') { $s[$p.Name] = @($p.Value | ForEach-Object { $_ } | Where-Object { $_ } | ForEach-Object { [string]$_ }) }
+                else { $s[$p.Name] = [string]$p.Value }
+            }
+        } catch { Write-AppLog "settings.json couldn't be read: $($_.Exception.Message)" }
+    }
+    return $s
+}
+
+function Save-AppSetting {
+    # Lists are always written as lists (one folder must not turn into a plain string).
+    $o = [ordered]@{}
+    foreach ($k in $script:Settings.Keys) {
+        if ($k -in 'Folders', 'Singers') { $o[$k] = [object[]]@($script:Settings[$k] | Where-Object { $_ }) } else { $o[$k] = $script:Settings[$k] }
+    }
+    try { ConvertTo-Json -InputObject ([pscustomobject]$o) -Depth 4 | Set-Content -LiteralPath $script:SettingsPath -Encoding UTF8 }
+    catch { Write-AppLog "settings.json couldn't be saved: $($_.Exception.Message)" }
+}
+
+# ---------------------------------------------------------------------------
+#  Look: Light, Dark or System (follow Windows). Used from the next start.
+# ---------------------------------------------------------------------------
+$script:Settings = Get-AppSetting
+function Test-DarkLook {
+    switch ($script:Settings.Look) {
+        'Dark' { return $true }
+        'System' {
+            try { return ([int](Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name AppsUseLightTheme -ErrorAction Stop).AppsUseLightTheme -eq 0) }
+            catch { return $false }
+        }
+        default { return $false }
+    }
+}
+$script:Dark = Test-DarkLook
+$script:Palette = if ($script:Dark) {
+    @{ Page = '#14121A'; Card = '#1C1924'; Line = '#2F2A3B'; Ink = '#ECE8F4'; Soft = '#A39DB3'; Accent = '#9D6BFF'; AccentInk = '#FFFFFF'
+       Field = '#120F18'; Hover = '#262232'; Select = '#352A55'; Good = '#4CC38A'; Warn = '#E8A93E'; Bad = '#F07178'; Gold = '#F2B33D'; Band = '#18151F' }
+} else {
+    @{ Page = '#F5F3F8'; Card = '#FFFFFF'; Line = '#DCD6E6'; Ink = '#1D1828'; Soft = '#5E5670'; Accent = '#6A3FC8'; AccentInk = '#FFFFFF'
+       Field = '#FFFFFF'; Hover = '#F0EBF8'; Select = '#E2D8F7'; Good = '#1E8A57'; Warn = '#9A5B00'; Bad = '#B3261E'; Gold = '#B7791F'; Band = '#EEEAF4' }
+}
+$script:BrushConv = New-Object Windows.Media.BrushConverter
+function Get-Brush([string]$Key) { return $script:BrushConv.ConvertFromString($script:Palette[$Key]) }
+
+function Set-TitleBar([Windows.Window]$Window) {
+    <# A dark title bar in the dark look (Windows 10 20H1 and later; older Windows ignores it). #>
+    if (-not $script:Dark) { return }
+    try {
+        if (-not ('KpDwm' -as [type])) { Add-Type -Namespace '' -Name 'KpDwm' -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(System.IntPtr h, int a, ref int v, int s);' }
+        $h = (New-Object Windows.Interop.WindowInteropHelper $Window).EnsureHandle()
+        $on = 1; [void][KpDwm]::DwmSetWindowAttribute($h, 20, [ref]$on, 4)
+    } catch { Write-Verbose 'no dark title bar' }
+}
+
+function Expand-Xaml([string]$Xaml) {
+    <# Puts the look's colours into a window's XAML ({Page}, {Ink} ...). #>
+    foreach ($k in $script:Palette.Keys) { $Xaml = $Xaml.Replace("{$k}", $script:Palette[$k]) }
+    return $Xaml
+}
+
+function New-XamlWindow {
+    param([Parameter(Mandatory)][string]$Xaml, [Windows.Window]$Owner)
+    $w = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml](Expand-Xaml $Xaml))))
+    if ($Owner) { $w.Owner = $Owner; $w.Icon = $Owner.Icon }
+    $w.Add_SourceInitialized({ Set-TitleBar $this })
+    return $w
+}
+
+# Shared styles: rounded buttons (normal and accent), slim scroll bars, sliders, text boxes,
+# tick boxes, drop-down lists and list rows.
+$script:Styles = @'
+    <Style TargetType="Button">
+      <Setter Property="Foreground" Value="{Ink}"/><Setter Property="Background" Value="{Card}"/><Setter Property="BorderBrush" Value="{Line}"/>
+      <Setter Property="Padding" Value="14,6"/><Setter Property="Margin" Value="0,0,8,0"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="B" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}" RenderTransformOrigin="0.5,0.5">
+          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="{Hover}"/></Trigger>
+          <Trigger Property="IsPressed" Value="True">
+            <Setter TargetName="B" Property="Background" Value="{Select}"/><Setter TargetName="B" Property="BorderBrush" Value="{Accent}"/>
+            <Setter TargetName="B" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.96" ScaleY="0.96"/></Setter.Value></Setter>
+          </Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="B" Property="Opacity" Value="0.5"/></Trigger>
+        </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Accent" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="{Accent}"/><Setter Property="Foreground" Value="{AccentInk}"/><Setter Property="BorderBrush" Value="{Accent}"/><Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="B" Background="{TemplateBinding Background}" BorderThickness="0" CornerRadius="6" Padding="{TemplateBinding Padding}" RenderTransformOrigin="0.5,0.5">
+          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Opacity" Value="0.88"/></Trigger>
+          <Trigger Property="IsPressed" Value="True">
+            <Setter TargetName="B" Property="Opacity" Value="0.7"/>
+            <Setter TargetName="B" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.96" ScaleY="0.96"/></Setter.Value></Setter>
+          </Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="B" Property="Opacity" Value="0.45"/></Trigger>
+        </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Small" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Padding" Value="9,4"/><Setter Property="Margin" Value="0,0,6,0"/><Setter Property="FontSize" Value="13"/>
+    </Style>
+    <Style x:Key="SmallAccent" TargetType="Button" BasedOn="{StaticResource Accent}">
+      <Setter Property="Padding" Value="9,4"/><Setter Property="Margin" Value="0,0,6,0"/><Setter Property="FontSize" Value="13"/>
+    </Style>
+    <Style x:Key="Icon" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Padding" Value="10,7"/><Setter Property="Margin" Value="0,0,6,0"/><Setter Property="FontFamily" Value="Segoe MDL2 Assets"/><Setter Property="FontSize" Value="14"/>
+    </Style>
+    <Style x:Key="BuThumb" TargetType="Thumb">
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Thumb">
+        <Border x:Name="T" CornerRadius="4" Background="{Line}"/>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="T" Property="Background" Value="{Soft}"/></Trigger>
+          <Trigger Property="IsDragging" Value="True"><Setter TargetName="T" Property="Background" Value="{Accent}"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="BuPage" TargetType="RepeatButton">
+      <Setter Property="Focusable" Value="False"/><Setter Property="IsTabStop" Value="False"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ScrollBar">
+      <Setter Property="Background" Value="Transparent"/>
+      <Style.Triggers>
+        <Trigger Property="Orientation" Value="Vertical">
+          <Setter Property="Width" Value="12"/><Setter Property="MinWidth" Value="12"/>
+          <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+            <Grid Background="Transparent">
+              <Track x:Name="PART_Track" IsDirectionReversed="True" Width="6" HorizontalAlignment="Center" Margin="0,3">
+                <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource BuPage}" Command="ScrollBar.PageUpCommand"/></Track.DecreaseRepeatButton>
+                <Track.Thumb><Thumb Style="{StaticResource BuThumb}"/></Track.Thumb>
+                <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource BuPage}" Command="ScrollBar.PageDownCommand"/></Track.IncreaseRepeatButton>
+              </Track>
+            </Grid>
+            <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="PART_Track" Property="Width" Value="9"/></Trigger></ControlTemplate.Triggers>
+          </ControlTemplate></Setter.Value></Setter>
+        </Trigger>
+        <Trigger Property="Orientation" Value="Horizontal">
+          <Setter Property="Height" Value="12"/><Setter Property="MinHeight" Value="12"/>
+          <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+            <Grid Background="Transparent">
+              <Track x:Name="PART_Track" Height="6" VerticalAlignment="Center" Margin="3,0">
+                <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource BuPage}" Command="ScrollBar.PageLeftCommand"/></Track.DecreaseRepeatButton>
+                <Track.Thumb><Thumb Style="{StaticResource BuThumb}"/></Track.Thumb>
+                <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource BuPage}" Command="ScrollBar.PageRightCommand"/></Track.IncreaseRepeatButton>
+              </Track>
+            </Grid>
+            <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="PART_Track" Property="Height" Value="9"/></Trigger></ControlTemplate.Triggers>
+          </ControlTemplate></Setter.Value></Setter>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="SlFill" TargetType="RepeatButton">
+      <Setter Property="Focusable" Value="False"/><Setter Property="IsTabStop" Value="False"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton"><Grid Background="Transparent"><Border Height="5" CornerRadius="2.5" Background="{Accent}" VerticalAlignment="Center"/></Grid></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="SlRest" TargetType="RepeatButton">
+      <Setter Property="Focusable" Value="False"/><Setter Property="IsTabStop" Value="False"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton"><Grid Background="Transparent"><Border Height="5" CornerRadius="2.5" Background="{Line}" VerticalAlignment="Center"/></Grid></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="SlThumb" TargetType="Thumb">
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Thumb">
+        <Ellipse x:Name="E" Width="15" Height="15" Fill="{Card}" Stroke="{Accent}" StrokeThickness="3"/>
+        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="E" Property="Fill" Value="{Accent}"/></Trigger></ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="Slider">
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="IsMoveToPointEnabled" Value="True"/><Setter Property="Focusable" Value="False"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Slider">
+        <Track x:Name="PART_Track" Height="20">
+          <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource SlFill}" Command="Slider.DecreaseLarge"/></Track.DecreaseRepeatButton>
+          <Track.Thumb><Thumb Style="{StaticResource SlThumb}"/></Track.Thumb>
+          <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource SlRest}" Command="Slider.IncreaseLarge"/></Track.IncreaseRepeatButton>
+        </Track>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="TextBox">
+      <Setter Property="Background" Value="{Field}"/><Setter Property="Foreground" Value="{Ink}"/><Setter Property="BorderBrush" Value="{Line}"/>
+      <Setter Property="CaretBrush" Value="{Ink}"/><Setter Property="Padding" Value="8,0"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
+        <Border x:Name="B" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="6">
+          <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="{Accent}"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="B" Property="Opacity" Value="0.5"/></Trigger>
+        </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="CheckBox">
+      <Setter Property="Foreground" Value="{Ink}"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+        <StackPanel Orientation="Horizontal" Background="Transparent">
+          <Border x:Name="Box" Width="18" Height="18" CornerRadius="4" Background="{Field}" BorderBrush="{Line}" BorderThickness="1" VerticalAlignment="Center">
+            <TextBlock x:Name="Tick" Text="&#xE73E;" FontFamily="Segoe MDL2 Assets" FontSize="11" Foreground="{AccentInk}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+          </Border>
+          <ContentPresenter Margin="9,0,0,0" VerticalAlignment="Center"/>
+        </StackPanel>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{Accent}"/></Trigger>
+          <Trigger Property="IsChecked" Value="True">
+            <Setter TargetName="Box" Property="Background" Value="{Accent}"/><Setter TargetName="Box" Property="BorderBrush" Value="{Accent}"/>
+            <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
+          </Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+        </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="ComboToggle" TargetType="ToggleButton">
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToggleButton">
+        <Border x:Name="B" Background="{Field}" BorderBrush="{Line}" BorderThickness="1" CornerRadius="6">
+          <TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="10" Foreground="{Soft}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0"/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="{Accent}"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="Foreground" Value="{Ink}"/><Setter Property="Height" Value="32"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
+        <Grid>
+          <ToggleButton Style="{StaticResource ComboToggle}" Focusable="False" ClickMode="Press"
+                        IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"/>
+          <ContentPresenter Content="{TemplateBinding SelectionBoxItem}" Margin="10,0,32,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+          <Popup IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
+            <Border Background="{Card}" BorderBrush="{Line}" BorderThickness="1" CornerRadius="6" Padding="4" Margin="0,4,0,0"
+                    MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
+              <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto"><ItemsPresenter/></ScrollViewer>
+            </Border>
+          </Popup>
+        </Grid>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ComboBoxItem">
+      <Setter Property="Foreground" Value="{Ink}"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem">
+        <Border x:Name="B" Background="Transparent" Padding="10,7" CornerRadius="4"><ContentPresenter/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="B" Property="Background" Value="{Hover}"/></Trigger>
+          <Trigger Property="IsSelected" Value="True"><Setter TargetName="B" Property="Background" Value="{Select}"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ListBoxItem">
+      <Setter Property="Padding" Value="0"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Foreground" Value="{Ink}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+        <Border x:Name="B" Background="Transparent" Padding="10,7" CornerRadius="6" Margin="0,0,0,2"><ContentPresenter/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="{Hover}"/></Trigger>
+          <Trigger Property="IsSelected" Value="True"><Setter TargetName="B" Property="Background" Value="{Select}"/></Trigger>
+        </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ToolTip">
+      <Setter Property="Foreground" Value="{Ink}"/><Setter Property="Background" Value="{Card}"/><Setter Property="BorderBrush" Value="{Line}"/>
+    </Style>
+    <Style x:Key="Card" TargetType="Border">
+      <Setter Property="Background" Value="{Card}"/><Setter Property="BorderBrush" Value="{Line}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="8"/>
+    </Style>
+'@
+
+#region MESSAGES
+# ---------------------------------------------------------------------------
+#  Messages and questions in the app's own look (not Windows' grey MessageBox)
+# ---------------------------------------------------------------------------
+$script:MessageXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        SizeToContent="Height" Width="500" ResizeMode="NoResize" ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
+        FontFamily="Segoe UI" FontSize="14" Background="{Card}" Foreground="{Ink}">
+  <Window.Resources>
+STYLES
+  </Window.Resources>
+  <StackPanel Margin="22,18,22,16">
+    <TextBlock x:Name="MsgText" TextWrapping="Wrap" LineHeight="21"/>
+    <DockPanel x:Name="MsgInputRow" Margin="0,12,0,0" Visibility="Collapsed">
+      <Button x:Name="MsgClear" DockPanel.Dock="Right" Content="Clear" Style="{StaticResource Small}" Margin="8,0,0,0" ToolTip="Empty the box"/>
+      <TextBox x:Name="MsgInput" Height="34"/>
+    </DockPanel>
+    <WrapPanel x:Name="MsgPicks" Margin="0,8,0,0" Visibility="Collapsed"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+      <Button x:Name="MsgYes" Style="{StaticResource Accent}" MinWidth="84" IsDefault="True"/>
+      <Button x:Name="MsgNo" MinWidth="84" Margin="0" IsCancel="True"/>
+    </StackPanel>
+  </StackPanel>
+</Window>
+'@.Replace('STYLES', $script:Styles)
+
+function Show-AppMessage {
+    <# A message, or a question (with -NoText: $true for the first button). #>
+    param([Parameter(Mandatory)][string]$Text, [string]$Title = $script:AppName, [string]$YesText = 'OK', [string]$NoText,
+          [Windows.Window]$Owner = $script:Window)
+    $w = New-XamlWindow $script:MessageXaml $Owner
+    $w.Title = $Title
+    $w.FindName('MsgText').Text = $Text
+    $yes = $w.FindName('MsgYes'); $no = $w.FindName('MsgNo')
+    $yes.Content = $YesText
+    if ($NoText) { $no.Content = $NoText } else { $no.Visibility = 'Collapsed'; $yes.Margin = '0'; $yes.IsCancel = $true }
+    $script:MsgAnswer = $false
+    $yes.Add_Click({ $script:MsgAnswer = $true; $w.Close() })
+    $no.Add_Click({ $w.Close() })
+    [void]$w.ShowDialog()
+    return $script:MsgAnswer
+}
+
+function Read-AppText {
+    <# Asks for a line of text, with optional quick picks (earlier answers) under the box.
+       Returns it, or $null when cancelled. #>
+    param([string]$Text, [string]$Title = $script:AppName, [string]$Value = '', [string]$YesText = 'OK', [string[]]$Picks = @(),
+          [Windows.Window]$Owner = $script:Window)
+    $w = New-XamlWindow $script:MessageXaml $Owner
+    $w.Title = $Title
+    $w.FindName('MsgText').Text = $Text
+    $w.FindName('MsgInputRow').Visibility = 'Visible'
+    $box = $w.FindName('MsgInput'); $box.Text = $Value
+    $clear = $w.FindName('MsgClear')
+    $clear.IsEnabled = [bool]$Value
+    $box.Add_TextChanged({ $clear.IsEnabled = [bool]$box.Text })
+    $clear.Add_Click({ $box.Text = ''; [void]$box.Focus() })
+    if ($Picks.Count) {
+        $wrap = $w.FindName('MsgPicks'); $wrap.Visibility = 'Visible'
+        foreach ($p in $Picks) {
+            $b = New-Object Windows.Controls.Button
+            $b.Content = $p; $b.Style = $w.FindResource('Small'); $b.Margin = '0,0,6,6'; $b.Tag = $p
+            $b.Add_Click({ $box.Text = $this.Tag; [void]$box.Focus(); $box.SelectAll() })
+            [void]$wrap.Children.Add($b)
+        }
+    }
+    $yes = $w.FindName('MsgYes'); $no = $w.FindName('MsgNo')
+    $yes.Content = $YesText; $no.Content = 'Cancel'
+    $script:MsgAnswer = $null
+    $yes.Add_Click({ $script:MsgAnswer = $box.Text; $w.Close() })
+    $no.Add_Click({ $w.Close() })
+    $w.Add_ContentRendered({ [void]$box.Focus(); $box.SelectAll() })
+    [void]$w.ShowDialog()
+    return $script:MsgAnswer
+}
+#endregion MESSAGES
+
+#region ABOUT-BOX
+# ---------------------------------------------------------------------------
+#  About box (house style): logo, name, version, the one-line description,
+#  the copyright and MIT licence, the repo link and where settings live.
+# ---------------------------------------------------------------------------
+$script:AboutXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        SizeToContent="WidthAndHeight" ResizeMode="NoResize" ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
+        FontFamily="Segoe UI" FontSize="13" Background="{Card}" Foreground="{Ink}">
+  <Window.Resources>
+STYLES
+  </Window.Resources>
+  <StackPanel Margin="22" MaxWidth="440">
+    <StackPanel Orientation="Horizontal">
+      <Image x:Name="AboutLogo" Width="64" Height="64" Margin="0,0,16,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+      <StackPanel VerticalAlignment="Center">
+        <TextBlock x:Name="AboutName" FontSize="20" FontWeight="SemiBold"/>
+        <TextBlock x:Name="AboutVersion" Foreground="{Soft}"/>
+      </StackPanel>
+    </StackPanel>
+    <TextBlock x:Name="AboutDescription" TextWrapping="Wrap" Margin="0,14,0,0"/>
+    <TextBlock x:Name="AboutData" TextWrapping="Wrap" Margin="0,10,0,0" Foreground="{Soft}"/>
+    <TextBlock Margin="0,10,0,0"><Hyperlink x:Name="AboutRepo" Foreground="{Accent}"><Run x:Name="AboutRepoText"/></Hyperlink></TextBlock>
+    <TextBlock x:Name="AboutCopyright" Margin="0,4,0,0" Foreground="{Soft}"/>
+    <Button x:Name="AboutClose" Content="Close" HorizontalAlignment="Right" MinWidth="80" Margin="0,16,0,0" IsDefault="True" IsCancel="True"/>
+  </StackPanel>
+</Window>
+'@.Replace('STYLES', $script:Styles)
+
+function Show-About {
+    param([Windows.Window]$Owner)
+    $w = New-XamlWindow $script:AboutXaml $Owner
+    $w.Title = "About $script:AppName"
+    $w.FindName('AboutLogo').Source       = Get-AssetImage 'Karaoke-Player.png'
+    $w.FindName('AboutName').Text         = $script:AppName
+    $w.FindName('AboutVersion').Text      = "Version $script:AppVersion"
+    $w.FindName('AboutDescription').Text  = $script:Description
+    $w.FindName('AboutData').Text         = "Settings and data: $script:DataDir"
+    $w.FindName('AboutRepoText').Text     = $script:RepoUrl
+    $w.FindName('AboutRepo').NavigateUri  = [Uri]$script:RepoUrl
+    $w.FindName('AboutRepo').Add_RequestNavigate({ param($s, $e) Start-Process $e.Uri.AbsoluteUri; $e.Handled = $true })
+    $w.FindName('AboutCopyright').Text    = "$script:Copyright  ·  MIT licence"
+    $w.FindName('AboutClose').Add_Click({ [Windows.Window]::GetWindow($this).Close() })
+    [void]$w.ShowDialog()
+}
+#endregion ABOUT-BOX
+
+# ---------------------------------------------------------------------------
+#  Help
+# ---------------------------------------------------------------------------
+$script:HelpText = @'
+WHAT IT DOES
+Karaoke Player plays your karaoke files and shows the words big and clear, turning gold as they're sung. It plays four kinds:
+CD+G (also called MP3+G): the words and pictures from karaoke discs, as a .cdg file beside an .mp3 with the same name, or both inside a .zip.
+LRC: a song (.mp3, .m4a, .wav, .wma or .flac) with a .lrc lyrics file of the same name beside it. LRC files with word-by-word times light up word by word; plain ones light up line by line.
+MIDI karaoke: .kar files, and .mid files that have words in them. They play through Windows' own MIDI sound.
+Karaoke videos: .mp4, .m4v, .mkv, .avi, .wmv and .mov files (the words are already in the picture).
+
+SETTING UP
+Add folder... picks a folder with karaoke files in it (subfolders are read too); add as many as you like, and Remove folder takes one off the list (the files aren't touched). Look again reads the folders again after you've added songs.
+Song names come from the file names, such as "SF001-01 - Abba - Waterloo": disc and track codes at the front are left out. If your files are named "Title - Artist" instead, change Names to Title - Artist.
+
+FINDING A SONG
+Find shows only the songs with all the words you type (title, artist, type or file name); Clear empties it. Sort puts them in order of artist, title, most sung or type. The tabs show All songs, your Favourites (the star) and Recently sung. Surprise me picks a song at random from the list you're looking at.
+
+SINGING
+Sing now (or double-click a song) starts it straight away. Play pauses and carries on; Stop ends the song; the arrows jump 10 seconds back or on, and the bar under the screen goes to any part of the song. The volume slider sets how loud it is.
+Keys: Space pauses and plays, Left and Right jump 10 seconds, F11 opens or closes the sing screen.
+
+KARAOKE NIGHT
+Add to queue... asks who's singing (names you've used before are a click away) and puts them in the queue. Play next starts the singer at the top; when a song ends the screen shows who's next. Tick "Start the next song by itself" and it starts 10 seconds later on its own. Up and Down change the order, Remove takes one out, and Clear queue empties it. The queue is kept if you close the app.
+
+SING SCREEN
+Sing screen shows the words full screen on a second screen or TV (or on this screen if there's only one), so the singer sees only the words. Esc or a double-click closes it.
+
+LOOK
+The Look button switches between Light, Dark and the same as Windows, from the next start. The singing screen is always dark.
+'@
+
+function Show-Help {
+    $x = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="700" Height="640" ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
+        FontFamily="Segoe UI" FontSize="13.5" Background="{Card}" Foreground="{Ink}">
+  <Window.Resources>
+STYLES
+  </Window.Resources>
+  <DockPanel Margin="22,18,22,16">
+    <Button x:Name="HelpClose" DockPanel.Dock="Bottom" Content="Close" HorizontalAlignment="Right" MinWidth="80" Margin="0,14,0,0" IsCancel="True" IsDefault="True"/>
+    <ScrollViewer VerticalScrollBarVisibility="Auto"><TextBlock x:Name="HelpText" TextWrapping="Wrap" LineHeight="21" Margin="0,0,10,0"/></ScrollViewer>
+  </DockPanel>
+</Window>
+'@.Replace('STYLES', $script:Styles)
+    $w = New-XamlWindow $x $script:Window
+    $w.Title = "$script:AppName Help"
+    $tb = $w.FindName('HelpText')
+    foreach ($line in ($script:HelpText -split "`r?`n")) {
+        if ($tb.Inlines.Count) { $tb.Inlines.Add((New-Object Windows.Documents.LineBreak)) }
+        $run = New-Object Windows.Documents.Run $line
+        if ($line -cmatch '^[A-Z][A-Z ?]+$') { $run.FontWeight = 'SemiBold'; $run.Foreground = Get-Brush 'Accent' }
+        $tb.Inlines.Add($run)
+    }
+    $w.FindName('HelpClose').Add_Click({ [Windows.Window]::GetWindow($this).Close() })
+    [void]$w.ShowDialog()
+}
+
+#region CORE
+# ---------------------------------------------------------------------------
+#  The fast parts, in C#: songs and the song list, finding songs in folders,
+#  reading LRC and MIDI words, drawing CD+G graphics, playing MIDI.
+# ---------------------------------------------------------------------------
+if (-not ('KpCore.Song' -as [type])) {
+    Add-Type -ReferencedAssemblies PresentationCore, PresentationFramework, WindowsBase, System.Xaml, System.IO.Compression, System.IO.Compression.FileSystem, System.Core, System.Web.Extensions -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace KpCore {
+
+/// <summary>One karaoke song in the library.</summary>
+public class Song : INotifyPropertyChanged {
+    public event PropertyChangedEventHandler PropertyChanged;
+    public void Raise(string n) { PropertyChangedEventHandler h = PropertyChanged; if (h != null) h(this, new PropertyChangedEventArgs(n)); }
+    bool fav; int plays; string last;
+    public string Title { get; set; }
+    public string Artist { get; set; }
+    /// <summary>CD+G, Lyrics (LRC), MIDI or Video.</summary>
+    public string Kind { get; set; }
+    /// <summary>The music or video file (or, in a zip, its entry name).</summary>
+    public string Media { get; set; }
+    /// <summary>The .cdg or .lrc file (or, in a zip, its entry name); empty for MIDI and video.</summary>
+    public string Words { get; set; }
+    /// <summary>The zip the song is in, or empty.</summary>
+    public string Zip { get; set; }
+    public long ZipLength { get; set; }
+    public long ZipTicks { get; set; }
+    public string Key { get { return (string.IsNullOrEmpty(Zip) ? Media : Zip).ToLowerInvariant(); } }
+    public string FilePath { get { return string.IsNullOrEmpty(Zip) ? Media : Zip; } }
+    public string FileName { get { return Path.GetFileName(FilePath); } }
+    public string Badge { get { return Kind == "Lyrics" ? "LRC" : Kind.ToUpperInvariant(); } }
+    public string Info {
+        get {
+            string a = string.IsNullOrEmpty(Artist) ? "" : Artist + "  ·  ";
+            return a + FileName;
+        }
+    }
+    public bool Favourite { get { return fav; } set { fav = value; Raise("Favourite"); Raise("Star"); } }
+    public string Star { get { return fav ? "" : ""; } }
+    public int Plays { get { return plays; } set { plays = value; Raise("Plays"); Raise("Played"); } }
+    /// <summary>When it was last sung, yyyy-MM-ddTHH:mm:ss (sorts as text).</summary>
+    public string LastSung { get { return last ?? ""; } set { last = value; Raise("LastSung"); Raise("Played"); } }
+    public string Played {
+        get {
+            if (plays == 0) return "Not sung yet";
+            DateTime d; string when = DateTime.TryParse(last, CultureInfo.InvariantCulture, DateTimeStyles.None, out d) ? ", last on " + d.ToString("d MMM yyyy", CultureInfo.CurrentCulture) : "";
+            return "Sung " + plays + (plays == 1 ? " time" : " times") + when;
+        }
+    }
+    public string Search { get; set; }
+    public void MakeSearch() { Search = (Title + " " + Artist + " " + Kind + " " + Badge + " " + FileName).ToLowerInvariant(); }
+}
+
+/// <summary>A queued song for a karaoke night: who sings what.</summary>
+public class QueueItem : INotifyPropertyChanged {
+    public event PropertyChangedEventHandler PropertyChanged;
+    string singer; int number;
+    public int Number { get { return number; } set { number = value; if (PropertyChanged != null) PropertyChanged(this, new PropertyChangedEventArgs("Number")); } }
+    public string Singer { get { return singer; } set { singer = value; if (PropertyChanged != null) PropertyChanged(this, new PropertyChangedEventArgs("Singer")); } }
+    public Song Song { get; set; }
+    public string What { get { return Song == null ? "" : Song.Title + (string.IsNullOrEmpty(Song.Artist) ? "" : "  ·  " + Song.Artist); } }
+}
+
+/// <summary>Saves and loads the song list quickly (a big library can hold tens of thousands of songs).</summary>
+public static class Store {
+    static System.Web.Script.Serialization.JavaScriptSerializer Js() { return new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = int.MaxValue }; }
+    public static void SaveLibrary(string path, IEnumerable<Song> songs) {
+        var rows = songs.Select(s => new Dictionary<string, object> { { "Title", s.Title }, { "Artist", s.Artist }, { "Kind", s.Kind }, { "Media", s.Media },
+            { "Words", s.Words }, { "Zip", s.Zip }, { "ZipLength", s.ZipLength }, { "ZipTicks", s.ZipTicks } }).ToList();
+        File.WriteAllText(path, Js().Serialize(rows), new UTF8Encoding(false));
+    }
+    public static List<Song> LoadLibrary(string path) {
+        var list = new List<Song>();
+        if (!File.Exists(path)) return list;
+        var rows = Js().Deserialize<List<Dictionary<string, object>>>(File.ReadAllText(path, Encoding.UTF8));
+        if (rows == null) return list;
+        foreach (var r in rows) {
+            Song s = new Song { Title = S(r, "Title"), Artist = S(r, "Artist"), Kind = S(r, "Kind"), Media = S(r, "Media"), Words = S(r, "Words"), Zip = S(r, "Zip"), ZipLength = L(r, "ZipLength"), ZipTicks = L(r, "ZipTicks") };
+            if (s.Media.Length == 0 || s.Kind.Length == 0) continue;
+            s.MakeSearch(); list.Add(s);
+        }
+        return list;
+    }
+    static string S(Dictionary<string, object> r, string k) { object o; return r.TryGetValue(k, out o) && o != null ? o.ToString() : ""; }
+    static long L(Dictionary<string, object> r, string k) { object o; try { return r.TryGetValue(k, out o) && o != null ? Convert.ToInt64(o, CultureInfo.InvariantCulture) : 0; } catch { return 0; } }
+    /// <summary>How many are favourites, and how many have been sung.</summary>
+    public static int[] Counts(IEnumerable<Song> songs) { int f = 0, r = 0; foreach (Song s in songs) { if (s.Favourite) f++; if (s.Plays > 0) r++; } return new[] { f, r }; }
+    /// <summary>"1,234 songs  ·  900 CD+G, 300 LRC, ..."</summary>
+    public static string Summary(ICollection<Song> songs) {
+        if (songs.Count == 0) return "No songs yet";
+        var parts = new List<string>();
+        foreach (string k in new[] { "CD+G", "LRC", "MIDI", "VIDEO" }) {
+            int n = songs.Count(s => s.Badge == k);
+            if (n > 0) parts.Add(n.ToString("N0", CultureInfo.CurrentCulture) + " " + (k == "VIDEO" ? "video" : k));
+        }
+        return songs.Count.ToString("N0", CultureInfo.CurrentCulture) + (songs.Count == 1 ? " song" : " songs") + "  ·  " + string.Join(", ", parts);
+    }
+}
+
+/// <summary>Filters and sorts the song list (fast, in C#).</summary>
+public static class View {
+    public static void Apply(ICollectionView view, string find, string tab, string sort) {
+        string[] words = (find ?? "").ToLowerInvariant().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        view.Filter = o => {
+            Song s = o as Song; if (s == null) return false;
+            if (tab == "Fav" && !s.Favourite) return false;
+            if (tab == "Recent" && s.Plays < 1) return false;
+            foreach (string w in words) if (s.Search.IndexOf(w, StringComparison.Ordinal) < 0) return false;
+            return true;
+        };
+        System.Windows.Data.ListCollectionView lv = view as System.Windows.Data.ListCollectionView;
+        if (lv != null) lv.CustomSort = new SongSort(tab == "Recent" ? "Recent" : sort);
+    }
+}
+
+public class SongSort : System.Collections.IComparer {
+    readonly string mode;
+    public SongSort(string m) { mode = m; }
+    static int Txt(string a, string b) { return string.Compare(a ?? "", b ?? "", StringComparison.CurrentCultureIgnoreCase); }
+    public int Compare(object x, object y) {
+        Song a = (Song)x, b = (Song)y; int c;
+        switch (mode) {
+            case "Title": c = Txt(a.Title, b.Title); if (c == 0) c = Txt(a.Artist, b.Artist); return c;
+            case "Most": c = b.Plays.CompareTo(a.Plays); if (c == 0) c = Txt(a.Artist, b.Artist); if (c == 0) c = Txt(a.Title, b.Title); return c;
+            case "Recent": c = string.CompareOrdinal(b.LastSung, a.LastSung); if (c == 0) c = Txt(a.Title, b.Title); return c;
+            case "Kind": c = Txt(a.Kind, b.Kind); if (c == 0) c = Txt(a.Artist, b.Artist); if (c == 0) c = Txt(a.Title, b.Title); return c;
+            default: c = Txt(a.Artist, b.Artist); if (c == 0) c = Txt(a.Title, b.Title); return c;
+        }
+    }
+}
+
+/// <summary>Finds the karaoke songs in folders (in the background).</summary>
+public class Scanner {
+    public static readonly string[] AudioExt = { ".mp3", ".m4a", ".wav", ".wma", ".flac", ".ogg", ".aac" };
+    public static readonly string[] VideoExt = { ".mp4", ".m4v", ".mkv", ".avi", ".wmv", ".mov" };
+    public volatile bool Done, Stop;
+    public volatile int Found, Folders;
+    public volatile string Current = "";
+    public string Error = "";
+    public List<Song> Songs = new List<Song>();
+    readonly Dictionary<string, Song> oldZips;
+    readonly bool titleFirst;
+
+    public Scanner(bool titleFirst, IEnumerable<Song> previous) {
+        this.titleFirst = titleFirst;
+        oldZips = new Dictionary<string, Song>(StringComparer.OrdinalIgnoreCase);
+        if (previous != null) foreach (Song s in previous) if (!string.IsNullOrEmpty(s.Zip)) oldZips[s.Zip] = s;
+    }
+
+    public void Start(string[] roots) { Task.Run(() => { try { foreach (string r in roots) { if (Stop) break; if (Directory.Exists(r)) Walk(r, 0); } } catch (Exception e) { Error = e.Message; } Done = true; }); }
+
+    void Walk(string dir, int depth) {
+        if (Stop || depth > 30) return;
+        string name = Path.GetFileName(dir);
+        if (depth > 0 && (name.StartsWith("$") || name.Equals("System Volume Information", StringComparison.OrdinalIgnoreCase))) return;
+        Current = dir; Folders++;
+        string[] files;
+        try { files = Directory.GetFiles(dir); } catch { return; }
+        var groups = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (string f in files) {
+            string b = Path.Combine(dir, Path.GetFileNameWithoutExtension(f));
+            List<string> l; if (!groups.TryGetValue(b, out l)) { l = new List<string>(); groups[b] = l; }
+            l.Add(f);
+        }
+        foreach (var g in groups) {
+            if (Stop) return;
+            try { Add(g.Key, g.Value); } catch { }
+        }
+        string[] subs;
+        try { subs = Directory.GetDirectories(dir); } catch { return; }
+        Array.Sort(subs, StringComparer.OrdinalIgnoreCase);
+        foreach (string s in subs) Walk(s, depth + 1);
+    }
+
+    static string WithExt(List<string> files, params string[] exts) {
+        foreach (string e in exts) foreach (string f in files) if (f.EndsWith(e, StringComparison.OrdinalIgnoreCase)) return f;
+        return null;
+    }
+
+    void Add(string basePath, List<string> files) {
+        string cdg = WithExt(files, ".cdg");
+        string lrc = WithExt(files, ".lrc");
+        string audio = WithExt(files, AudioExt);
+        string baseName = Path.GetFileName(basePath);
+        if (cdg != null && audio != null) { Keep(NewSong(baseName, "CD+G", audio, cdg, null)); return; }
+        if (lrc != null && audio != null) {
+            Song s = NewSong(baseName, "Lyrics", audio, lrc, null);
+            string t, a; Lyrics.LrcTags(lrc, out t, out a);
+            if (!string.IsNullOrEmpty(t)) s.Title = t;
+            if (!string.IsNullOrEmpty(a)) s.Artist = a;
+            Keep(s); return;
+        }
+        string kar = WithExt(files, ".kar");
+        if (kar != null) { Keep(NewSong(baseName, "MIDI", kar, "", null)); return; }
+        string mid = WithExt(files, ".mid", ".midi");
+        if (mid != null && Lyrics.MidiHasLyrics(mid)) { Keep(NewSong(baseName, "MIDI", mid, "", null)); return; }
+        string video = WithExt(files, VideoExt);
+        if (video != null && cdg == null) { Keep(NewSong(baseName, "Video", video, "", null)); return; }
+        string zip = WithExt(files, ".zip");
+        if (zip != null) AddZip(zip, baseName);
+    }
+
+    void AddZip(string zip, string baseName) {
+        FileInfo fi = new FileInfo(zip);
+        Song old;
+        if (oldZips.TryGetValue(zip, out old) && old.ZipLength == fi.Length && old.ZipTicks == fi.LastWriteTimeUtc.Ticks) {
+            Keep(NewSong(baseName, old.Kind, old.Media, old.Words, zip, fi)); return;
+        }
+        using (ZipArchive za = ZipFile.OpenRead(zip)) {
+            string cdg = null, audio = null;
+            foreach (ZipArchiveEntry e in za.Entries) {
+                string n = e.FullName;
+                if (n.EndsWith(".cdg", StringComparison.OrdinalIgnoreCase)) { if (cdg == null) cdg = n; }
+                else if (AudioExt.Any(x => n.EndsWith(x, StringComparison.OrdinalIgnoreCase))) { if (audio == null || n.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase)) audio = n; }
+            }
+            if (cdg != null && audio != null) Keep(NewSong(baseName, "CD+G", audio, cdg, zip, fi));
+        }
+    }
+
+    Song NewSong(string baseName, string kind, string media, string words, string zip, FileInfo fi = null) {
+        string t, a; Names.Parse(baseName, titleFirst, out t, out a);
+        Song s = new Song { Title = t, Artist = a, Kind = kind, Media = media, Words = words ?? "", Zip = zip ?? "" };
+        if (fi != null) { s.ZipLength = fi.Length; s.ZipTicks = fi.LastWriteTimeUtc.Ticks; }
+        return s;
+    }
+
+    void Keep(Song s) { s.MakeSearch(); lock (Songs) Songs.Add(s); Found++; }
+}
+
+public static class Names {
+    // Disc and track codes that karaoke file names often start with: SF001-01, SC8123-05, DK 1234, 01, ...
+    static readonly Regex Code = new Regex(@"^(?=.*\d)[A-Za-z]{0,8}[ _.-]?\d{1,7}([ _.-]*\d{1,3})?[A-Za-z]?$", RegexOptions.Compiled);
+    public static void Parse(string baseName, bool titleFirst, out string title, out string artist) {
+        string n = baseName.Trim();
+        if (n.IndexOf(' ') < 0 && n.IndexOf('_') >= 0) n = n.Replace('_', ' ');
+        List<string> parts = Regex.Split(n, @"\s+[-–—]\s+|\s*_-_\s*").Select(p => p.Trim()).Where(p => p.Length > 0).ToList();
+        while (parts.Count > 1 && Code.IsMatch(parts[0])) parts.RemoveAt(0);
+        if (parts.Count > 2 && Code.IsMatch(parts[parts.Count - 1])) parts.RemoveAt(parts.Count - 1);
+        if (parts.Count >= 2) {
+            if (titleFirst) { title = parts[0]; artist = string.Join(" - ", parts.Skip(1)); }
+            else { artist = parts[0]; title = string.Join(" - ", parts.Skip(1)); }
+        } else { title = parts.Count == 1 ? parts[0] : baseName; artist = ""; }
+    }
+}
+
+/// <summary>A word (or syllable) of a lyric line and when it is sung, in milliseconds.</summary>
+public class Word { public double T; public string Text; }
+
+public class Line {
+    public double Start, End;
+    /// <summary>When the last word has been sung (for showing gaps).</summary>
+    public double SungEnd;
+    public bool Timed;
+    public List<Word> Words = new List<Word>();
+    public string Text { get { return string.Concat(Words.Select(w => w.Text)).Trim(); } }
+    string raw;
+    public string Raw { get { if (raw == null) raw = string.Concat(Words.Select(w => w.Text)); return raw; } }
+
+    /// <summary>How much of the line (0..1 of its width) has been sung at time t, measured with the given font.</summary>
+    public double Wipe(double t, System.Windows.Media.Typeface tf, double size) {
+        if (t < Start) return 0;
+        if (t >= SungEnd) return 1;
+        string all = Raw; string lead = all.Substring(0, all.Length - all.TrimStart().Length);
+        double full = Width(all.Trim(), tf, size); if (full <= 0) return 1;
+        if (!Timed) return Math.Max(0, Math.Min(1, (t - Start) / Math.Max(1, SungEnd - Start)));
+        int i = Words.Count - 1;
+        while (i > 0 && Words[i].T > t) i--;
+        string before = string.Concat(Words.Take(i).Select(w => w.Text));
+        double next = i + 1 < Words.Count ? Words[i + 1].T : SungEnd;
+        double dur = Math.Min(Math.Max(next - Words[i].T, 1), 1500);
+        double frac = Math.Max(0, Math.Min(1, (t - Words[i].T) / dur));
+        string b2 = before.Length >= lead.Length ? before.Substring(lead.Length) : "";
+        string cur = Words[i].Text; if (b2.Length == 0) cur = cur.TrimStart();
+        double w0 = Width(b2, tf, size), w1 = Width(b2 + cur, tf, size);
+        return Math.Max(0, Math.Min(1, (w0 + (w1 - w0) * frac) / full));
+    }
+    static double Width(string s, System.Windows.Media.Typeface tf, double size) {
+        if (string.IsNullOrEmpty(s)) return 0;
+        var ft = new System.Windows.Media.FormattedText(s.Replace(' ', ' '), CultureInfo.CurrentCulture, System.Windows.FlowDirection.LeftToRight, tf, size, System.Windows.Media.Brushes.White, 1.0);
+        return ft.WidthIncludingTrailingWhitespace;
+    }
+}
+
+public static class Lyrics {
+    static readonly Regex TimeTag = new Regex(@"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]");
+    static readonly Regex WordTag = new Regex(@"<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>");
+
+    static string ReadText(string path) {
+        byte[] b = File.ReadAllBytes(path);
+        string s;
+        try { s = new UTF8Encoding(false, true).GetString(b); }
+        catch (DecoderFallbackException) { s = Encoding.GetEncoding(1252).GetString(b); }
+        if (s.Length > 0 && s[0] == '﻿') s = s.Substring(1);
+        if (b.Length > 1 && b[0] == 0xFF && b[1] == 0xFE) s = Encoding.Unicode.GetString(b, 2, b.Length - 2);
+        return s;
+    }
+
+    static double Ms(Match m) {
+        double frac = 0;
+        if (m.Groups[3].Success) { string f = m.Groups[3].Value; frac = double.Parse(f, CultureInfo.InvariantCulture) / Math.Pow(10, f.Length) * 1000; }
+        return int.Parse(m.Groups[1].Value) * 60000.0 + int.Parse(m.Groups[2].Value) * 1000.0 + frac;
+    }
+
+    public static void LrcTags(string path, out string title, out string artist) {
+        title = ""; artist = "";
+        try {
+            foreach (string l in ReadText(path).Split('\n').Take(40)) {
+                Match m = Regex.Match(l.Trim(), @"^\[(ti|ar):(.*)\]$", RegexOptions.IgnoreCase);
+                if (!m.Success) continue;
+                if (m.Groups[1].Value.ToLowerInvariant() == "ti") title = m.Groups[2].Value.Trim(); else artist = m.Groups[2].Value.Trim();
+            }
+        } catch { }
+    }
+
+    /// <summary>Reads an LRC file: line times [mm:ss.xx] and, in enhanced LRC, word times &lt;mm:ss.xx&gt;.</summary>
+    public static List<Line> ReadLrc(string path) { return ParseLrc(ReadText(path)); }
+
+    public static List<Line> ParseLrc(string text) {
+        double offset = 0;
+        var lines = new List<Line>();
+        var marks = new List<double>();   // every line time, empty lines too (they end the line before)
+        foreach (string raw in text.Split('\n')) {
+            string l = raw.TrimEnd('\r');
+            Match om = Regex.Match(l.Trim(), @"^\[offset:\s*([+-]?\d+)\]$", RegexOptions.IgnoreCase);
+            if (om.Success) { offset = double.Parse(om.Groups[1].Value, CultureInfo.InvariantCulture); continue; }
+            var times = new List<double>(); int pos = 0;
+            while (true) {
+                Match m = TimeTag.Match(l, pos);
+                if (!m.Success || m.Index != pos) break;
+                times.Add(Ms(m)); pos = m.Index + m.Length;
+                while (pos < l.Length && l[pos] == ' ' && pos + 1 < l.Length && l[pos + 1] == '[') pos++;
+            }
+            if (times.Count == 0) continue;
+            string rest = l.Substring(pos);
+            foreach (double t0 in times) {
+                marks.Add(t0);
+                if (rest.Trim().Length == 0) continue;
+                Line line = new Line { Start = t0 };
+                MatchCollection wm = WordTag.Matches(rest);
+                if (wm.Count == 0) { line.Words.Add(new Word { T = t0, Text = rest.Trim() }); }
+                else {
+                    line.Timed = true;
+                    string first = rest.Substring(0, wm[0].Index);
+                    if (first.Trim().Length > 0) line.Words.Add(new Word { T = t0, Text = first });
+                    for (int i = 0; i < wm.Count; i++) {
+                        int s = wm[i].Index + wm[i].Length;
+                        int e = i + 1 < wm.Count ? wm[i + 1].Index : rest.Length;
+                        string w = rest.Substring(s, e - s);
+                        if (w.Length == 0) { if (i == wm.Count - 1) line.SungEnd = Ms(wm[i]); continue; }
+                        if (w.Trim().Length == 0 && i == wm.Count - 1) { line.SungEnd = Ms(wm[i]); continue; }
+                        line.Words.Add(new Word { T = Ms(wm[i]), Text = w });
+                    }
+                    if (line.Words.Count == 0) continue;
+                    if (line.Words[0].T > t0 && first.Trim().Length == 0) line.Start = Math.Min(t0, line.Words[0].T);
+                }
+                lines.Add(line);
+            }
+        }
+        lines = lines.OrderBy(x => x.Start).ToList();
+        marks.Sort();
+        foreach (Line ln in lines) {
+            ln.Start -= offset; foreach (Word w in ln.Words) w.T -= offset; if (ln.SungEnd > 0) ln.SungEnd -= offset;
+        }
+        for (int i = 0; i < lines.Count; i++) {
+            Line ln = lines[i];
+            double nextMark = double.MaxValue;
+            foreach (double m in marks) if (m - offset > ln.Start + 1) { nextMark = m - offset; break; }
+            ln.End = nextMark == double.MaxValue ? ln.Start + 6000 : nextMark;
+            Finish(ln);
+        }
+        return lines;
+    }
+
+    static void Finish(Line ln) {
+        if (ln.Timed) {
+            double last = ln.Words[ln.Words.Count - 1].T;
+            if (ln.SungEnd <= last) ln.SungEnd = Math.Min(ln.End, last + Math.Max(400, Math.Min(1500, ln.Words[ln.Words.Count - 1].Text.Trim().Length * 160)));
+        } else {
+            double guess = Math.Max(1500, ln.Text.Length * 110);
+            ln.SungEnd = ln.Start + Math.Max(300, Math.Min(guess, ln.End - ln.Start - 150));
+        }
+        if (ln.SungEnd > ln.End) ln.SungEnd = ln.End;
+    }
+
+    // ------------------------------------------------------------------ MIDI / KAR
+    class Ev { public long Tick; public int Track; public int Type; public string Text; }
+
+    static int VarLen(byte[] d, ref int p) { int v = 0; for (int i = 0; i < 4 && p < d.Length; i++) { byte b = d[p++]; v = (v << 7) | (b & 0x7F); if ((b & 0x80) == 0) break; } return v; }
+
+    /// <summary>Reads the text events and tempo changes of a MIDI file; returns false if it isn't one.</summary>
+    static bool ReadMidiEvents(byte[] d, List<Ev> texts, List<long[]> tempos, out int division, out long lastTick, out int notes) {
+        division = 480; lastTick = 0; notes = 0;
+        if (d.Length < 14 || d[0] != 'M' || d[1] != 'T' || d[2] != 'h' || d[3] != 'd') return false;
+        int hlen = (d[4] << 24) | (d[5] << 16) | (d[6] << 8) | d[7];
+        int ntr = (d[10] << 8) | d[11];
+        division = (d[12] << 8) | d[13];
+        int p = 8 + hlen;
+        Encoding enc = Encoding.GetEncoding(1252);
+        for (int tr = 0; tr < ntr && p + 8 <= d.Length; tr++) {
+            if (!(d[p] == 'M' && d[p + 1] == 'T' && d[p + 2] == 'r' && d[p + 3] == 'k')) break;
+            int len = (d[p + 4] << 24) | (d[p + 5] << 16) | (d[p + 6] << 8) | d[p + 7];
+            int q = p + 8, end = Math.Min(d.Length, q + len);
+            long tick = 0; int status = 0;
+            while (q < end) {
+                tick += VarLen(d, ref q);
+                if (q >= end) break;
+                int b = d[q];
+                if (b == 0xFF) {
+                    int type = d[q + 1]; q += 2; int ml = VarLen(d, ref q);
+                    if (q + ml > end) break;
+                    if (type == 0x51 && ml >= 3) tempos.Add(new long[] { tick, (d[q] << 16) | (d[q + 1] << 8) | d[q + 2] });
+                    else if (type == 0x01 || type == 0x05) texts.Add(new Ev { Tick = tick, Track = tr, Type = type, Text = enc.GetString(d, q, ml) });
+                    q += ml;
+                } else if (b == 0xF0 || b == 0xF7) { q++; int sl = VarLen(d, ref q); q += sl; }
+                else {
+                    if ((b & 0x80) != 0) { status = b; q++; }
+                    int hi = status & 0xF0;
+                    if (hi == 0x90 && q + 1 < end && d[q + 1] > 0) notes++;
+                    q += (hi == 0xC0 || hi == 0xD0) ? 1 : 2;
+                }
+            }
+            if (tick > lastTick) lastTick = tick;
+            p = end;
+        }
+        return true;
+    }
+
+    static List<Ev> PickLyrics(List<Ev> texts) {
+        var lyr = texts.Where(e => e.Type == 5 && e.Text.Length > 0).ToList();
+        if (lyr.Count >= 8) {
+            int best = lyr.GroupBy(e => e.Track).OrderByDescending(g => g.Count()).First().Key;
+            return lyr.Where(e => e.Track == best).OrderBy(e => e.Tick).ToList();
+        }
+        var txt = texts.Where(e => e.Type == 1 && e.Text.Length > 0 && e.Text[0] != '@' && e.Text[0] != '%').ToList();
+        if (txt.Count >= 8) {
+            int best = txt.GroupBy(e => e.Track).OrderByDescending(g => g.Count()).First().Key;
+            return txt.Where(e => e.Track == best).OrderBy(e => e.Tick).ToList();
+        }
+        return new List<Ev>();
+    }
+
+    public static bool MidiHasLyrics(string path) {
+        try {
+            var t = new List<Ev>(); var tp = new List<long[]>(); int div, n; long last;
+            return ReadMidiEvents(File.ReadAllBytes(path), t, tp, out div, out last, out n) && PickLyrics(t).Count >= 8;
+        } catch { return false; }
+    }
+
+    /// <summary>Reads the words of a MIDI karaoke file (.kar, or .mid with lyrics), timed in milliseconds.</summary>
+    public static List<Line> ReadMidi(string path, out string title, out string artist, out double lengthMs) {
+        title = ""; artist = ""; lengthMs = 0;
+        var texts = new List<Ev>(); var tempos = new List<long[]>(); int division, notes; long lastTick;
+        var lines = new List<Line>();
+        if (!ReadMidiEvents(File.ReadAllBytes(path), texts, tempos, out division, out lastTick, out notes)) return lines;
+        var heads = texts.Where(e => e.Type == 1 && e.Text.StartsWith("@T")).Select(e => e.Text.Substring(2).Trim()).Where(s => s.Length > 0).ToList();
+        if (heads.Count > 0) title = heads[0];
+        if (heads.Count > 1) artist = heads[1];
+        tempos = tempos.OrderBy(x => x[0]).ToList();
+        Func<long, double> toMs = tick => {
+            if ((division & 0x8000) != 0) { int fps = 256 - ((division >> 8) & 0xFF); int tpf = division & 0xFF; return tick * 1000.0 / (fps * Math.Max(1, tpf)); }
+            double ms = 0; long prev = 0; double us = 500000;
+            foreach (long[] tp in tempos) { if (tp[0] >= tick) break; ms += (tp[0] - prev) * us / division / 1000.0; prev = tp[0]; us = tp[1]; }
+            return ms + (tick - prev) * us / division / 1000.0;
+        };
+        lengthMs = toMs(lastTick);
+        Line cur = null;
+        foreach (Ev e in PickLyrics(texts)) {
+            string s = e.Text; double t = toMs(e.Tick);
+            bool breakBefore = false;
+            if (s.StartsWith("\\")) { breakBefore = true; s = s.Substring(1); }
+            else if (s.StartsWith("/")) { breakBefore = true; s = s.Substring(1); }
+            if (s.StartsWith("\r") || s.StartsWith("\n")) { breakBefore = true; s = s.TrimStart('\r', '\n'); }
+            bool breakAfter = s.EndsWith("\r") || s.EndsWith("\n");
+            s = s.TrimEnd('\r', '\n').Replace("\r", " ").Replace("\n", " ");
+            if (breakBefore && cur != null) { lines.Add(cur); cur = null; }
+            if (s.Length > 0) {
+                if (cur == null) cur = new Line { Start = t, Timed = true };
+                cur.Words.Add(new Word { T = t, Text = s });
+            }
+            if (breakAfter && cur != null) { lines.Add(cur); cur = null; }
+        }
+        if (cur != null) lines.Add(cur);
+        lines = lines.Where(l => l.Text.Length > 0).ToList();
+        for (int i = 0; i < lines.Count; i++) {
+            lines[i].End = i + 1 < lines.Count ? lines[i + 1].Start : Math.Max(lines[i].Start + 4000, Math.Min(lengthMs, lines[i].Words.Last().T + 6000));
+            Finish(lines[i]);
+        }
+        return lines;
+    }
+}
+
+/// <summary>Draws CD+G graphics (the karaoke pictures and words on CD+G discs and MP3+G files): 300 packets a second, 300x216 pixels, 16 colours.</summary>
+public class Cdg {
+    public const int W = 300, H = 216;
+    readonly byte[] data;
+    readonly byte[] pix = new byte[W * H];
+    readonly int[] pal = new int[16];
+    public readonly int[] Frame = new int[W * H];
+    int border, hOff, vOff; long packet; bool dirty;
+    public Cdg(byte[] d) { data = d; Reset(); }
+    public long Packets { get { return data.Length / 24; } }
+    public void Reset() { Array.Clear(pix, 0, pix.Length); for (int i = 0; i < 16; i++) pal[i] = unchecked((int)0xFF000000); border = 0; hOff = vOff = 0; packet = 0; dirty = true; }
+
+    /// <summary>Plays the packets up to the given time. True if the picture changed.</summary>
+    public bool AdvanceTo(double ms) {
+        long target = (long)(Math.Max(0, ms) * 0.3);
+        if (target < packet) Reset();
+        if (target > Packets) target = Packets;
+        while (packet < target) { Do((int)(packet * 24)); packet++; }
+        if (!dirty) return false;
+        Compose(); dirty = false; return true;
+    }
+
+    void Do(int o) {
+        if ((data[o] & 0x3F) != 9) return;
+        int ins = data[o + 1] & 0x3F; int d = o + 4;
+        switch (ins) {
+            case 1: { int c = data[d] & 0x0F; { for (int i = 0; i < pix.Length; i++) pix[i] = (byte)c; border = c; dirty = true; } break; }
+            case 2: border = data[d] & 0x0F; dirty = true; break;
+            case 6: case 38: Tile(d, ins == 38); break;
+            case 20: case 24: Scroll(d, ins == 24); break;
+            case 30: case 31: {
+                int baseI = ins == 30 ? 0 : 8;
+                for (int i = 0; i < 8; i++) {
+                    int hi = data[d + 2 * i] & 0x3F, lo = data[d + 2 * i + 1] & 0x3F;
+                    int r = (hi & 0x3C) >> 2, g = ((hi & 0x03) << 2) | ((lo & 0x30) >> 4), b = lo & 0x0F;
+                    pal[baseI + i] = unchecked((int)0xFF000000) | (r * 17 << 16) | (g * 17 << 8) | (b * 17);
+                }
+                dirty = true; break;
+            }
+        }
+    }
+
+    void Tile(int d, bool xor) {
+        int c0 = data[d] & 0x0F, c1 = data[d + 1] & 0x0F;
+        int row = data[d + 2] & 0x1F, col = data[d + 3] & 0x3F;
+        int x0 = col * 6, y0 = row * 12;
+        if (x0 + 6 > W || y0 + 12 > H) return;
+        for (int y = 0; y < 12; y++) {
+            int bits = data[d + 4 + y] & 0x3F; int p = (y0 + y) * W + x0;
+            for (int x = 0; x < 6; x++) {
+                int on = (bits >> (5 - x)) & 1; int c = on == 1 ? c1 : c0;
+                pix[p + x] = xor ? (byte)((pix[p + x] ^ c) & 0x0F) : (byte)c;
+            }
+        }
+        dirty = true;
+    }
+
+    void Scroll(int d, bool copy) {
+        int color = data[d] & 0x0F, hs = data[d + 1] & 0x3F, vs = data[d + 2] & 0x3F;
+        int hCmd = (hs & 0x30) >> 4, vCmd = (vs & 0x30) >> 4;
+        hOff = Math.Min(hs & 0x07, 5); vOff = Math.Min(vs & 0x0F, 11);
+        int dx = hCmd == 1 ? 6 : hCmd == 2 ? -6 : 0, dy = vCmd == 1 ? 12 : vCmd == 2 ? -12 : 0;
+        if (dx != 0 || dy != 0) {
+            byte[] old = (byte[])pix.Clone();
+            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+                int sx = x - dx, sy = y - dy;
+                if (copy) { sx = (sx + W) % W; sy = (sy + H) % H; pix[y * W + x] = old[sy * W + sx]; }
+                else pix[y * W + x] = (sx < 0 || sx >= W || sy < 0 || sy >= H) ? (byte)color : old[sy * W + sx];
+            }
+        }
+        dirty = true;
+    }
+
+    void Compose() {
+        int bc = pal[border];
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+            int i = y * W + x;
+            if (x < 6 || x >= 294 || y < 12 || y >= 204) { Frame[i] = bc; continue; }
+            int sx = (x + hOff) % W, sy = (y + vOff) % H;
+            Frame[i] = pal[pix[sy * W + sx]];
+        }
+    }
+}
+
+/// <summary>Plays MIDI karaoke files through Windows' own MIDI player (MCI sequencer).</summary>
+public static class Midi {
+    [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern int mciSendString(string cmd, StringBuilder ret, int len, IntPtr cb);
+    [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern bool mciGetErrorString(int err, StringBuilder buf, int len);
+    [DllImport("winmm.dll")] static extern int midiOutSetVolume(IntPtr h, uint vol);
+    [DllImport("winmm.dll")] static extern int midiOutGetNumDevs();
+    static bool open;
+    public static string LastError = "";
+    static string Send(string cmd) {
+        StringBuilder sb = new StringBuilder(256);
+        int r = mciSendString(cmd, sb, sb.Capacity, IntPtr.Zero);
+        if (r != 0) { StringBuilder e = new StringBuilder(256); mciGetErrorString(r, e, e.Capacity); LastError = e.ToString(); throw new InvalidOperationException(LastError); }
+        return sb.ToString();
+    }
+    public static double Open(string path) {
+        Close();
+        Send("open \"" + path + "\" type sequencer alias kpmidi");
+        open = true;
+        Send("set kpmidi time format milliseconds");
+        double len; double.TryParse(Send("status kpmidi length"), NumberStyles.Any, CultureInfo.InvariantCulture, out len);
+        return len;
+    }
+    public static void Play(double fromMs) { if (open) Send("play kpmidi from " + ((long)Math.Max(0, fromMs)).ToString(CultureInfo.InvariantCulture)); }
+    public static void Pause() { if (open) { try { Send("pause kpmidi"); } catch { } } }
+    public static double Position { get { if (!open) return 0; double p; double.TryParse(Send("status kpmidi position"), NumberStyles.Any, CultureInfo.InvariantCulture, out p); return p; } }
+    public static string Mode { get { return open ? Send("status kpmidi mode") : "closed"; } }
+    public static void Close() { if (open) { try { Send("close kpmidi"); } catch { } open = false; } }
+    public static void SetVolume(double v) {
+        uint lv = (uint)(Math.Max(0, Math.Min(1, v)) * 0xFFFF);
+        uint both = lv | (lv << 16);
+        try { int n = midiOutGetNumDevs(); for (int i = 0; i < n; i++) midiOutSetVolume((IntPtr)i, both); midiOutSetVolume((IntPtr)(-1), both); } catch { }
+    }
+}
+}
+'@
+}
+#endregion CORE
+
+#region LIBRARY
+# ---------------------------------------------------------------------------
+#  The songs: remembered list, background search of the folders, favourites
+#  and how often each was sung, the queue
+# ---------------------------------------------------------------------------
+$script:Songs = New-Object 'System.Collections.ObjectModel.ObservableCollection[KpCore.Song]'
+$script:ByKey = @{}
+$script:Known = @{}    # song key -> @{ Fav; Plays; Last }
+$script:Queue = New-Object 'System.Collections.ObjectModel.ObservableCollection[KpCore.QueueItem]'
+$script:Tab = ''       # '', 'Fav' or 'Recent'
+$script:Scan = $null
+
+function Read-Known {
+    $script:Known = @{}
+    if (-not (Test-Path -LiteralPath $script:KnownPath)) { return }
+    try {
+        $j = Get-Content -LiteralPath $script:KnownPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($p in $j.PSObject.Properties) { $script:Known[$p.Name] = @{ Fav = [bool]$p.Value.Fav; Plays = [int]$p.Value.Plays; Last = [string]$p.Value.Last } }
+    } catch { Write-AppLog "songs.json couldn't be read: $($_.Exception.Message)" }
+}
+
+function Save-Known {
+    <# Writes favourites and plays; with -Song, that song's entry is brought up to date first. #>
+    param([KpCore.Song]$Song)
+    if ($Song) {
+        if ($Song.Favourite -or $Song.Plays -gt 0) { $script:Known[$Song.Key] = @{ Fav = $Song.Favourite; Plays = $Song.Plays; Last = $Song.LastSung } }
+        elseif ($script:Known.ContainsKey($Song.Key)) { $script:Known.Remove($Song.Key) }
+    }
+    $o = [ordered]@{}
+    foreach ($k in ($script:Known.Keys | Sort-Object)) { $o[$k] = [pscustomobject]$script:Known[$k] }
+    try { ConvertTo-Json -InputObject ([pscustomobject]$o) -Depth 4 | Set-Content -LiteralPath $script:KnownPath -Encoding UTF8 }
+    catch { Write-AppLog "songs.json couldn't be saved: $($_.Exception.Message)" }
+}
+
+function Read-Library {
+    <# The list from last time, so it's there at once while the folders are read again. #>
+    $list = New-Object 'System.Collections.Generic.List[KpCore.Song]'
+    try { $list = [KpCore.Store]::LoadLibrary($script:LibraryPath) } catch { Write-AppLog "library.json couldn't be read: $($_.Exception.Message)" }
+    Set-Library $list
+}
+
+function Save-Library {
+    try { [KpCore.Store]::SaveLibrary($script:LibraryPath, $script:Songs) }
+    catch { Write-AppLog "library.json couldn't be saved: $($_.Exception.Message)" }
+}
+
+function Set-Library($List) {
+    <# Replaces the song list (keeping favourites, plays and the queue). #>
+    $script:ByKey = @{}
+    foreach ($s in $List) {
+        $k = $script:Known[$s.Key]
+        if ($k) { $s.Favourite = $k.Fav; $s.Plays = $k.Plays; $s.LastSung = $k.Last }
+        $script:ByKey[$s.Key] = $s
+    }
+    $script:Songs = New-Object 'System.Collections.ObjectModel.ObservableCollection[KpCore.Song]' (, [System.Collections.Generic.List[KpCore.Song]]$List)
+    $ui = $script:UI
+    if ($ui) {
+        $sel = $ui.LstSongs.SelectedItem
+        $ui.LstSongs.ItemsSource = $script:Songs
+        if ($sel -and $script:ByKey[$sel.Key]) { $ui.LstSongs.SelectedItem = $script:ByKey[$sel.Key] }
+    }
+    # Queue entries point at the new song objects
+    foreach ($q in @($script:Queue)) { if ($q.Song -and $script:ByKey[$q.Song.Key]) { $q.Song = $script:ByKey[$q.Song.Key] } }
+    if ($ui) { $ui.TxtSummary.Text = [KpCore.Store]::Summary($script:Songs) }
+    Show-Songs
+}
+
+function Start-Scan {
+    if ($script:Scan) { return }
+    $folders = @($script:Settings.Folders | Where-Object { $_ })
+    if (-not $folders.Count) { Show-Songs; return }
+    $script:Scan = New-Object KpCore.Scanner ($script:Settings.TitleFirst -eq 'True'), $script:Songs
+    $script:Scan.Start([string[]]$folders)
+    $ui = $script:UI
+    $ui.WorkPanel.Visibility = 'Visible'; $ui.WorkLabel.Text = 'Looking for songs...'
+    $script:ScanTimer.Start()
+}
+
+function Update-Scan {
+    $sc = $script:Scan
+    if (-not $sc) { $script:ScanTimer.Stop(); return }
+    $ui = $script:UI
+    $ui.WorkLabel.Text = 'Looking for songs: {0:N0} found in {1:N0} folders' -f $sc.Found, $sc.Folders
+    $ui.WorkLabel.ToolTip = $sc.Current
+    if (-not $sc.Done) { return }
+    $script:ScanTimer.Stop(); $script:Scan = $null
+    $ui.WorkPanel.Visibility = 'Collapsed'
+    if ($sc.Stop) { Set-Status 'Stopped looking: the list is as it was.'; return }
+    $missing = @($script:Settings.Folders | Where-Object { $_ -and -not (Test-Path -LiteralPath $_) })
+    $list = New-Object 'System.Collections.Generic.List[KpCore.Song]'
+    foreach ($s in $sc.Songs) { $list.Add($s) }
+    # Songs in a folder that can't be reached now (a NAS that's off) stay in the list
+    if ($missing.Count) { foreach ($s in $script:Songs) { foreach ($m in $missing) { if ($s.FilePath.StartsWith($m, [StringComparison]::OrdinalIgnoreCase)) { $list.Add($s); break } } } }
+    Set-Library $list
+    Save-Library
+    $msg = 'Found {0:N0} songs.' -f $list.Count
+    if ($missing.Count) { $msg += " Couldn't reach: $($missing -join ', ') (its songs from last time are still listed)." }
+    if ($sc.Error) { $msg += " Problem: $($sc.Error)" }
+    Set-Status $msg $(if ($missing.Count -or $sc.Error) { 'Warn' } else { 'Soft' })
+    Show-Folders
+}
+
+function Read-Queue {
+    $script:Queue.Clear()
+    if (-not (Test-Path -LiteralPath $script:QueuePath)) { return }
+    try {
+        foreach ($r in @(Get-Content -LiteralPath $script:QueuePath -Raw -Encoding UTF8 | ConvertFrom-Json)) {
+            $s = $script:ByKey[[string]$r.Key]
+            if ($s) { $q = New-Object KpCore.QueueItem; $q.Singer = [string]$r.Singer; $q.Song = $s; $script:Queue.Add($q) }
+        }
+    } catch { Write-AppLog "queue.json couldn't be read: $($_.Exception.Message)" }
+}
+
+function Save-Queue {
+    $rows = foreach ($q in $script:Queue) { [pscustomobject]@{ Singer = $q.Singer; Key = $q.Song.Key } }
+    try { ConvertTo-Json -InputObject @($rows) -Depth 3 | Set-Content -LiteralPath $script:QueuePath -Encoding UTF8 }
+    catch { Write-AppLog "queue.json couldn't be saved: $($_.Exception.Message)" }
+    Show-QueueState
+}
+#endregion LIBRARY
+
+#region STAGE
+# ---------------------------------------------------------------------------
+#  The stage: where the words, CD+G pictures or video show. One in the main
+#  window, and one more on the sing screen when it's open; both show the same.
+# ---------------------------------------------------------------------------
+$script:StageXaml = @'
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" ClipToBounds="True">
+  <Grid.Background>
+    <RadialGradientBrush GradientOrigin="0.5,0.25" Center="0.5,0.4" RadiusX="0.85" RadiusY="0.95">
+      <GradientStop Color="#2B1752" Offset="0"/><GradientStop Color="#0B0716" Offset="1"/>
+    </RadialGradientBrush>
+  </Grid.Background>
+  <Rectangle x:Name="SVideo" Visibility="Collapsed"/>
+  <Image x:Name="SCdg" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor" Visibility="Collapsed"/>
+  <Viewbox Stretch="Uniform">
+    <Grid Width="1280" Height="720">
+      <StackPanel x:Name="SLyrics" VerticalAlignment="Center" Margin="60,0" Visibility="Collapsed">
+        <Viewbox StretchDirection="DownOnly" Height="62"><TextBlock x:Name="SPrev" FontFamily="Segoe UI" FontSize="40" Foreground="#776E92"/></Viewbox>
+        <TextBlock x:Name="SDots" FontFamily="Segoe UI Symbol" FontSize="34" Foreground="#FFC83D" HorizontalAlignment="Center" Height="58" Margin="0,8,0,0"/>
+        <Viewbox StretchDirection="DownOnly" Height="112"><TextBlock x:Name="SCur" FontFamily="Segoe UI" FontSize="76" FontWeight="SemiBold" Foreground="White"/></Viewbox>
+        <Viewbox StretchDirection="DownOnly" Height="84" Margin="0,14,0,0"><TextBlock x:Name="SNext1" FontFamily="Segoe UI" FontSize="56" Foreground="#E9E4F5"/></Viewbox>
+        <Viewbox StretchDirection="DownOnly" Height="72" Margin="0,6,0,0"><TextBlock x:Name="SNext2" FontFamily="Segoe UI" FontSize="48" Foreground="#A69EBF"/></Viewbox>
+      </StackPanel>
+      <StackPanel x:Name="SCard" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="80,0">
+        <TextBlock x:Name="SCardTop" FontFamily="Segoe UI" FontSize="36" FontWeight="SemiBold" Foreground="#FFC83D" HorizontalAlignment="Center"/>
+        <Viewbox StretchDirection="DownOnly" MaxWidth="1100" MaxHeight="130" Margin="0,6,0,0"><TextBlock x:Name="SCardTitle" FontFamily="Segoe UI" FontSize="88" FontWeight="SemiBold" Foreground="White"/></Viewbox>
+        <Viewbox StretchDirection="DownOnly" MaxWidth="1100" MaxHeight="70" Margin="0,8,0,0"><TextBlock x:Name="SCardArtist" FontFamily="Segoe UI" FontSize="44" Foreground="#C9C2DA"/></Viewbox>
+        <TextBlock x:Name="SCardBottom" FontFamily="Segoe UI" FontSize="30" Foreground="#A69EBF" HorizontalAlignment="Center" Margin="0,40,0,0"/>
+      </StackPanel>
+      <Border x:Name="SBanner" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,26,0,0" CornerRadius="26" Background="#C0140C28" Padding="28,10" Visibility="Collapsed">
+        <TextBlock x:Name="SBannerText" FontFamily="Segoe UI" FontSize="30" FontWeight="SemiBold" Foreground="White"/>
+      </Border>
+    </Grid>
+  </Viewbox>
+</Grid>
+'@
+$script:Stages = New-Object System.Collections.ArrayList
+$script:Sung = [Windows.Media.Color]::FromRgb(0xFF, 0xC8, 0x3D)
+$script:Unsung = [Windows.Media.Colors]::White
+$script:WipeFont = New-Object Windows.Media.Typeface ((New-Object Windows.Media.FontFamily 'Segoe UI'), [Windows.FontStyles]::Normal, [Windows.FontWeights]::SemiBold, [Windows.FontStretches]::Normal)
+$script:CdgBitmap = New-Object Windows.Media.Imaging.WriteableBitmap 300, 216, 96, 96, ([Windows.Media.PixelFormats]::Bgr32), $null
+$script:CdgRect = New-Object Windows.Int32Rect 0, 0, 300, 216
+
+function New-Stage {
+    <# Makes a stage and puts it in the given Border/Grid; returns its parts. #>
+    param([Windows.Controls.Decorator]$Holder)
+    $root = [Windows.Markup.XamlReader]::Parse($script:StageXaml)
+    $st = @{ Root = $root }
+    foreach ($n in 'SVideo', 'SCdg', 'SLyrics', 'SPrev', 'SDots', 'SCur', 'SNext1', 'SNext2', 'SCard', 'SCardTop', 'SCardTitle', 'SCardArtist', 'SCardBottom', 'SBanner', 'SBannerText') { $st[$n] = $root.FindName($n) }
+    $st.SCdg.Source = $script:CdgBitmap
+    $st.SVideo.Fill = $script:VideoBrush
+    $wipe = New-Object Windows.Media.LinearGradientBrush
+    $wipe.StartPoint = '0,0'; $wipe.EndPoint = '1,0'
+    foreach ($o in 0, 0, 0, 1) { [void]$wipe.GradientStops.Add((New-Object Windows.Media.GradientStop $script:Sung, $o)) }
+    $wipe.GradientStops[2].Color = $script:Unsung; $wipe.GradientStops[3].Color = $script:Unsung
+    $st.SCur.Foreground = $wipe
+    $st.Wipe = $wipe
+    $Holder.Child = $root
+    [void]$script:Stages.Add($st)
+    Show-StageState
+    return $st
+}
+
+function Set-StageText([string]$Name, [string]$Text) { foreach ($st in $script:Stages) { $st[$Name].Text = $Text } }
+function Set-StageShown([string]$Name, [bool]$Shown) { foreach ($st in $script:Stages) { $st[$Name].Visibility = $(if ($Shown) { 'Visible' } else { 'Collapsed' }) } }
+function Set-Wipe([double]$Offset) {
+    foreach ($st in $script:Stages) { $g = $st.Wipe.GradientStops; $g[1].Offset = $Offset; $g[2].Offset = $Offset }
+}
+
+function Show-Card([string]$Top, [string]$Title, [string]$Artist, [string]$Bottom) {
+    Set-StageText 'SCardTop' $Top; Set-StageText 'SCardTitle' $Title; Set-StageText 'SCardArtist' $Artist; Set-StageText 'SCardBottom' $Bottom
+    Set-StageShown 'SCard' $true; Set-StageShown 'SLyrics' $false
+}
+
+function Show-StageState {
+    <# Puts every stage in step with what's playing (used when a stage is made or a song starts or ends). #>
+    $n = $script:Now
+    if (-not $n) {
+        Set-StageShown 'SVideo' $false; Set-StageShown 'SCdg' $false; Set-StageShown 'SLyrics' $false; Set-StageShown 'SBanner' $false
+        if ($script:NextUp) { Show-NextUp } else { Show-Card '' 'Karaoke Player' 'Pick a song, then Sing now' $script:IdleNote }
+        return
+    }
+    Set-StageShown 'SVideo' ($n.Kind -eq 'Video'); Set-StageShown 'SCdg' ($n.Kind -eq 'CD+G')
+    if ($n.Kind -in 'CD+G', 'Video') { Set-StageShown 'SCard' $false; Set-StageShown 'SLyrics' $false }
+    $n.Shown = -99   # redraw the words on the next tick
+}
+
+function Show-NextUp {
+    $q = $script:Queue | Select-Object -First 1
+    if (-not $q) { $script:NextUp = $false; Show-StageState; return }
+    $bottom = if ($script:AutoAt) { 'Starting in {0}' -f [Math]::Max(1, [int][Math]::Ceiling(($script:AutoAt - (Get-Date)).TotalSeconds)) } else { 'Press Play when you''re ready' }
+    $what = $q.Song.Title + $(if ($q.Song.Artist) { "  ·  $($q.Song.Artist)" } else { '' })
+    Show-Card 'Next up' $(if ($q.Singer) { $q.Singer } else { $q.Song.Title }) $(if ($q.Singer) { $what } else { $q.Song.Artist }) $bottom
+}
+
+function Update-Words([double]$T) {
+    <# Shows the lines around time T and how much of the current line has been sung. #>
+    $n = $script:Now
+    $lines = $n.Lines
+    if (-not $lines -or $lines.Count -eq 0) {
+        if ($n.Shown -ne -50) { Show-Card $n.Who $n.Song.Title $n.Song.Artist 'No words found in this file'; $n.Shown = -50 }
+        return
+    }
+    $first = $lines[0]
+    if ($T -lt $first.Start - 4000 -and $first.Start -gt 6000) {
+        if ($n.Shown -ne -10) { Show-Card $n.Who $n.Song.Title $n.Song.Artist $n.Song.Kind.Replace('Lyrics', 'LRC'); $n.Shown = -10 }
+        return
+    }
+    # The line being sung (or the last one sung)
+    $i = [Math]::Max(-1, [Math]::Min($n.Index, $lines.Count - 1))
+    while ($i -ge 0 -and $lines[$i].Start -gt $T) { $i-- }
+    while ($i + 1 -lt $lines.Count -and $lines[$i + 1].Start -le $T) { $i++ }
+    $n.Index = $i
+    $wipe = 0.0; $target = $null; $gapFrom = 0
+    if ($i -lt 0) { $show = 0; $target = $first.Start; $gapFrom = 0 }
+    elseif ($T -gt $lines[$i].SungEnd + 1200 -and $i + 1 -lt $lines.Count) { $show = $i + 1; $target = $lines[$i + 1].Start; $gapFrom = $lines[$i].SungEnd }
+    elseif ($T -gt $lines[$i].SungEnd) { $show = $i; $wipe = 1.0 }
+    else { $show = $i; $wipe = $lines[$i].Wipe($T, $script:WipeFont, 76) }
+    if ($n.Shown -ne $show) {
+        Set-StageShown 'SCard' $false; Set-StageShown 'SLyrics' $true
+        Set-StageText 'SPrev' $(if ($show -gt 0) { $lines[$show - 1].Text } else { '' })
+        Set-StageText 'SCur' $lines[$show].Text
+        Set-StageText 'SNext1' $(if ($show + 1 -lt $lines.Count) { $lines[$show + 1].Text } else { '' })
+        Set-StageText 'SNext2' $(if ($show + 2 -lt $lines.Count) { $lines[$show + 2].Text } else { '' })
+        $n.Shown = $show
+    }
+    Set-Wipe $wipe
+    # Count-in dots before the singing starts again after a break
+    $dots = ''
+    if ($null -ne $target) {
+        $left = $target - $T
+        if ($left -gt 0 -and $left -le 3200 -and ($target - $gapFrom) -gt 4500) { $dots = (@('●') * [int][Math]::Ceiling($left / 1000.0)) -join '   ' }
+    }
+    if ($n.Dots -ne $dots) { Set-StageText 'SDots' $dots; $n.Dots = $dots }
+}
+#endregion STAGE
+
+#region PLAYER
+# ---------------------------------------------------------------------------
+#  Playing: music and video through Windows' media player, MIDI through
+#  Windows' MIDI player, a 30-times-a-second tick that keeps the words in step
+# ---------------------------------------------------------------------------
+$script:Media = New-Object Windows.Media.MediaPlayer
+$script:VideoDrawing = New-Object Windows.Media.VideoDrawing
+$script:VideoDrawing.Player = $script:Media
+$script:VideoDrawing.Rect = New-Object Windows.Rect 0, 0, 16, 9
+$script:VideoBrush = New-Object Windows.Media.DrawingBrush $script:VideoDrawing
+$script:VideoBrush.Stretch = 'Uniform'
+$script:Now = $null        # what's playing
+$script:NextUp = $false    # showing "Next up" between songs
+$script:AutoAt = $null     # when the next song starts by itself
+$script:IdleNote = ''
+
+function Get-SongFiles([KpCore.Song]$Song) {
+    <# The song's files to play: unpacked from its zip into the temp folder if need be. #>
+    if (-not $Song.Zip) { return @{ Media = $Song.Media; Words = $Song.Words } }
+    if (-not (Test-Path -LiteralPath $Song.Zip)) { throw "The zip isn't there any more: $($Song.Zip)" }
+    $dir = Join-Path $script:TempDir ('zip-' + [DateTime]::Now.Ticks)
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    $za = [IO.Compression.ZipFile]::OpenRead($Song.Zip)
+    try {
+        $out = @{}
+        foreach ($pair in @(@('Media', $Song.Media), @('Words', $Song.Words))) {
+            if (-not $pair[1]) { continue }
+            $e = $za.GetEntry($pair[1]); if (-not $e) { throw "$($pair[1]) isn't in the zip any more." }
+            $dest = Join-Path $dir ([IO.Path]::GetFileName($pair[1]))
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dest, $true)
+            $out[$pair[0]] = $dest
+        }
+        return $out
+    } finally { $za.Dispose() }
+}
+
+function Clear-TempFiles {
+    if (-not (Test-Path -LiteralPath $script:TempDir)) { return }
+    foreach ($d in @(Get-ChildItem -LiteralPath $script:TempDir -Force -ErrorAction SilentlyContinue)) {
+        try { Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop } catch { Write-Verbose "in use: $($d.FullName)" }
+    }
+}
+
+function Start-Song {
+    param([KpCore.Song]$Song, [string]$Singer = '')
+    if (-not $Song) { Set-Status 'Pick a song first.' 'Warn'; return }
+    Stop-Song -Quiet
+    $script:NextUp = $false; $script:AutoAt = $null
+    $f = Get-SongFiles $Song
+    foreach ($p in @($f.Media, $f.Words)) { if ($p -and -not (Test-Path -LiteralPath $p)) { throw "This file isn't there any more:`n$p`n`nLook again reads the folders again." } }
+    $n = @{ Song = $Song; Singer = $Singer; Kind = $Song.Kind; Lines = $null; Cdg = $null; Length = 0.0; Paused = $false; PausedAt = 0.0
+            Index = -1; Shown = -99; Dots = $null; Counted = $false; Started = Get-Date; Banner = $true; MidiSeen = $false
+            Who = $(if ($Singer) { "$Singer is singing" } else { '' }) }
+    switch ($Song.Kind) {
+        'MIDI' {
+            if (-not (Test-Path -LiteralPath $script:TempDir)) { New-Item -ItemType Directory -Path $script:TempDir -Force | Out-Null }
+            # Windows' MIDI player only opens .mid files, and not every path: play a copy
+            $copy = Join-Path $script:TempDir ('play-' + [DateTime]::Now.Ticks + '.mid')
+            Copy-Item -LiteralPath $f.Media -Destination $copy -Force
+            $t = ''; $a = ''; $len = 0.0
+            $n.Lines = [KpCore.Lyrics]::ReadMidi($f.Media, [ref]$t, [ref]$a, [ref]$len)
+            try { $n.Length = [KpCore.Midi]::Open($copy) } catch { $why = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }; throw "Windows couldn't play this MIDI file: $why" }
+            if ($n.Length -le 0) { $n.Length = $len }
+            [KpCore.Midi]::SetVolume([double]$script:Settings.Volume / 100)
+            [KpCore.Midi]::Play(0)
+            $n.Ready = $true
+        }
+        default {
+            if ($Song.Kind -eq 'Lyrics') { $n.Lines = [KpCore.Lyrics]::ReadLrc($f.Words) }
+            if ($Song.Kind -eq 'CD+G') {
+                $n.Cdg = New-Object KpCore.Cdg (, [IO.File]::ReadAllBytes($f.Words))
+                [void]$n.Cdg.AdvanceTo(0); $script:CdgBitmap.WritePixels($script:CdgRect, $n.Cdg.Frame, 1200, 0)
+            }
+            $n.Ready = $false
+            $script:Media.Volume = [double]$script:Settings.Volume / 100
+            $script:Media.Open([Uri]$f.Media)
+            $script:Media.Play()
+        }
+    }
+    $script:Now = $n
+    Show-StageState
+    if ($n.Kind -in 'CD+G', 'Video' -and $Singer) { Set-StageText 'SBannerText' "$Singer is singing"; Set-StageShown 'SBanner' $true }
+    $script:Tick.Start()
+    Show-NowPlaying
+    Set-Status "Playing $($Song.Title)$(if ($Song.Artist) { " by $($Song.Artist)" })$(if ($Singer) { ", sung by $Singer" })."
+    Write-AppLog "Play $($Song.Kind): $($Song.FilePath)"
+}
+
+function Stop-Song {
+    param([switch]$Quiet)
+    try { $script:Media.Stop(); $script:Media.Close() } catch { Write-Verbose 'media close' }
+    [KpCore.Midi]::Close()
+    $was = $script:Now
+    $script:Now = $null
+    Set-StageShown 'SBanner' $false
+    if (-not $Quiet) {
+        $script:IdleNote = ''
+        $script:NextUp = [bool]$script:Queue.Count
+        Show-StageState; Show-NowPlaying
+        if ($was) { Set-Status "Stopped $($was.Song.Title)." }
+    }
+}
+
+function Get-Position {
+    $n = $script:Now
+    if (-not $n) { return 0.0 }
+    if ($n.Kind -eq 'MIDI') { if ($n.Paused) { return $n.PausedAt }; return [KpCore.Midi]::Position }
+    return $script:Media.Position.TotalMilliseconds
+}
+
+function Switch-Pause {
+    $n = $script:Now
+    if (-not $n) { return }
+    if ($n.Paused) {
+        $n.Paused = $false
+        if ($n.Kind -eq 'MIDI') { [KpCore.Midi]::Play($n.PausedAt) } else { $script:Media.Play() }
+    } else {
+        $n.PausedAt = Get-Position; $n.Paused = $true
+        if ($n.Kind -eq 'MIDI') { [KpCore.Midi]::Pause() } else { $script:Media.Pause() }
+    }
+    Show-NowPlaying
+}
+
+function Move-Position([double]$Ms) {
+    <# Jumps to a time in the song (milliseconds). #>
+    $n = $script:Now
+    if (-not $n) { return }
+    $len = if ($n.Length -gt 0) { $n.Length } else { [double]::MaxValue }
+    $Ms = [Math]::Max(0, [Math]::Min($Ms, $len - 400))
+    if ($n.Kind -eq 'MIDI') {
+        if ($n.Paused) { $n.PausedAt = $Ms } else { [KpCore.Midi]::Play($Ms) }
+    } else { $script:Media.Position = [TimeSpan]::FromMilliseconds($Ms) }
+    $n.Index = -1; $n.Shown = -99
+    Update-Playing
+}
+
+function Complete-Song {
+    <# A song has played to its end: count it, then show who's next. #>
+    $n = $script:Now
+    if (-not $n) { return }
+    if (-not $n.Counted) { Add-Play $n.Song }
+    Stop-Song -Quiet
+    $script:IdleNote = "That was $($n.Song.Title)"
+    if ($script:Queue.Count) {
+        $script:NextUp = $true
+        if ($script:Settings.AutoNext -eq 'True') { $script:AutoAt = (Get-Date).AddSeconds(10); $script:Tick.Start() }
+    }
+    Show-StageState; Show-NowPlaying
+    Set-Status $(if ($script:Queue.Count) { "Finished $($n.Song.Title). Next up: $($script:Queue[0].Singer)" } else { "Finished $($n.Song.Title)." })
+}
+
+function Add-Play([KpCore.Song]$Song) {
+    $Song.Plays++
+    $Song.LastSung = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss')
+    if ($script:Now -and $script:Now.Song -eq $Song) { $script:Now.Counted = $true }
+    Save-Known $Song
+    Update-Tabs
+}
+
+function Update-Playing {
+    <# The tick: keeps the words, CD+G picture, time and bar in step. #>
+    if ($script:AutoAt) {
+        if ((Get-Date) -ge $script:AutoAt) { $script:AutoAt = $null; Start-NextInQueue; return }
+        Show-NextUp; return
+    }
+    $n = $script:Now
+    if (-not $n) { $script:Tick.Stop(); return }
+    if ($n.Kind -eq 'MIDI' -and -not $n.Paused) {
+        $mode = [KpCore.Midi]::Mode
+        if ($mode -eq 'playing') { $n.MidiSeen = $true }
+        elseif ($n.MidiSeen -and $mode -eq 'stopped') { Complete-Song; return }
+    }
+    $t = Get-Position
+    if ($n.Kind -ne 'MIDI' -and $script:Media.NaturalDuration.HasTimeSpan) { $n.Length = $script:Media.NaturalDuration.TimeSpan.TotalMilliseconds }
+    switch ($n.Kind) {
+        'CD+G' { if ($n.Cdg.AdvanceTo($t)) { $script:CdgBitmap.WritePixels($script:CdgRect, $n.Cdg.Frame, 1200, 0) } }
+        'Video' { }
+        default { Update-Words $t }
+    }
+    if ($n.Banner -and ((Get-Date) - $n.Started).TotalSeconds -gt 7) { $n.Banner = $false; Set-StageShown 'SBanner' $false }
+    if (-not $n.Counted -and $n.Length -gt 0 -and $t -ge [Math]::Min(30000, $n.Length * 0.5)) { Add-Play $n.Song }
+    # Time and bar, a few times a second is enough
+    $ui = $script:UI
+    if (-not $script:Dragging) {
+        $script:SettingBar = $true
+        $ui.SldSeek.Maximum = [Math]::Max(1, $n.Length / 1000); $ui.SldSeek.Value = [Math]::Min($ui.SldSeek.Maximum, $t / 1000)
+        $script:SettingBar = $false
+    }
+    $ui.TxtTime.Text = '{0} / {1}' -f (Format-Time $t), (Format-Time $n.Length)
+}
+
+function Format-Time([double]$Ms) {
+    if ($Ms -le 0 -or [double]::IsNaN($Ms)) { return '0:00' }
+    $s = [int][Math]::Floor($Ms / 1000)
+    return '{0}:{1:00}' -f [int][Math]::Floor($s / 60), ($s % 60)
+}
+
+function Show-NowPlaying {
+    $ui = $script:UI
+    if (-not $ui) { return }
+    $n = $script:Now
+    if ($n) {
+        $ui.TxtNowTitle.Text = $n.Song.Title + $(if ($n.Song.Artist) { "  ·  $($n.Song.Artist)" } else { '' })
+        $ui.TxtNowSinger.Text = $(if ($n.Singer) { "Sung by $($n.Singer)  ·  " } else { '' }) + $n.Song.Badge
+        $ui.TxtPlayIcon.Text = $(if ($n.Paused) { [char]0xE768 } else { [char]0xE769 })
+        $ui.TxtPlayWord.Text = $(if ($n.Paused) { 'Play' } else { 'Pause' })
+    } else {
+        $ui.TxtNowTitle.Text = $(if ($script:NextUp -and $script:Queue.Count) { "Next up: $($script:Queue[0].Singer)  ·  $($script:Queue[0].Song.Title)" } else { 'Nothing playing' })
+        $ui.TxtNowSinger.Text = $(if ($script:NextUp -and $script:Queue.Count) { 'Play starts it' } else { 'Pick a song and press Sing now, or add singers to the queue' })
+        $ui.TxtPlayIcon.Text = [char]0xE768; $ui.TxtPlayWord.Text = 'Play'
+        $ui.TxtTime.Text = '0:00 / 0:00'
+        $script:SettingBar = $true; $ui.SldSeek.Value = 0; $script:SettingBar = $false
+    }
+    foreach ($b in 'BtnStop', 'BtnBack', 'BtnFwd', 'SldSeek') { $ui[$b].IsEnabled = [bool]$n }
+}
+
+function Start-NextInQueue {
+    $q = $script:Queue | Select-Object -First 1
+    if (-not $q) { Set-Status 'The queue is empty.' 'Warn'; return }
+    $script:Queue.RemoveAt(0)
+    Save-Queue
+    Start-Song $q.Song $q.Singer
+}
+
+function Invoke-Play {
+    <# The big Play button: pause or carry on; else the next singer; else the picked song. #>
+    if ($script:Now) { Switch-Pause; return }
+    if ($script:Queue.Count) { Start-NextInQueue; return }
+    $s = $script:UI.LstSongs.SelectedItem
+    if ($s) { Start-Song $s } else { Set-Status 'Pick a song first.' 'Warn' }
+}
+#endregion PLAYER
+
+#region SCREEN
+# ---------------------------------------------------------------------------
+#  The song list, tabs, folders and queue on screen
+# ---------------------------------------------------------------------------
+function Show-Songs {
+    $ui = $script:UI
+    if (-not $ui) { return }
+    $view = [Windows.Data.CollectionViewSource]::GetDefaultView($script:Songs)
+    $sort = switch ($ui.CmbSort.SelectedIndex) { 1 { 'Title' } 2 { 'Most' } 3 { 'Kind' } default { 'Artist' } }
+    [KpCore.View]::Apply($view, $ui.TxtFind.Text, $script:Tab, $sort)
+    $shown = $ui.LstSongs.Items.Count
+    $ui.TxtNoSongs.Visibility = if ($shown) { 'Collapsed' } else { 'Visible' }
+    $ui.TxtNoSongs.Text = if (-not @($script:Settings.Folders).Count) {
+        "No karaoke folders yet.`n`nAdd folder... (below) picks a folder with your karaoke files in it: CD+G songs (a .cdg with its .mp3, or both in a zip), LRC lyrics with their music, MIDI karaoke (.kar) or karaoke videos."
+    } elseif ($script:Scan) { 'Looking for songs...' }
+    elseif (-not $script:Songs.Count) { 'No karaoke songs found in these folders. Help lists the kinds of files it plays.' }
+    elseif ($script:Tab -eq 'Fav' -and -not $ui.TxtFind.Text) { 'No favourites yet: the star beside a song marks it.' }
+    elseif ($script:Tab -eq 'Recent' -and -not $ui.TxtFind.Text) { 'Nothing sung yet.' }
+    else { 'No songs match.' }
+    Update-Tabs
+}
+
+function Update-Tabs {
+    $ui = $script:UI
+    if (-not $ui) { return }
+    $c = [KpCore.Store]::Counts($script:Songs); $fav = $c[0]; $rec = $c[1]
+    $tabs = @(
+        [pscustomobject]@{ Key = ''; Name = 'All songs'; Count = '{0:N0}' -f $script:Songs.Count }
+        [pscustomobject]@{ Key = 'Fav'; Name = 'Favourites'; Count = '{0:N0}' -f $fav }
+        [pscustomobject]@{ Key = 'Recent'; Name = 'Recently sung'; Count = '{0:N0}' -f $rec }
+    )
+    $script:TabsLoading = $true
+    $ui.LstTabs.ItemsSource = $tabs
+    $ui.LstTabs.SelectedItem = $tabs | Where-Object { $_.Key -eq $script:Tab } | Select-Object -First 1
+    $script:TabsLoading = $false
+}
+
+function Show-Folders {
+    $ui = $script:UI
+    $rows = foreach ($f in @($script:Settings.Folders)) {
+        $ok = Test-Path -LiteralPath $f
+        [pscustomobject]@{ Path = $f; Info = $(if ($ok) { $f } else { "$f  (can't reach it)" }); InfoBrush = $(if ($ok) { Get-Brush 'Ink' } else { Get-Brush 'Warn' }) }
+    }
+    $ui.LstFolders.ItemsSource = @($rows)
+    $ui.TxtNoFolders.Visibility = if (@($rows).Count) { 'Collapsed' } else { 'Visible' }
+    $ui.BtnRemoveFolder.IsEnabled = $false
+}
+
+function Show-QueueState {
+    $ui = $script:UI
+    if (-not $ui) { return }
+    $i = 0; foreach ($q in $script:Queue) { $i++; $q.Number = $i }
+    $ui.TxtQueueCount.Text = switch ($script:Queue.Count) { 0 { 'empty' } 1 { '1 singer waiting' } default { "$($script:Queue.Count) singers waiting" } }
+    $ui.TxtNoQueue.Visibility = if ($script:Queue.Count) { 'Collapsed' } else { 'Visible' }
+    $ui.BtnPlayNext.IsEnabled = [bool]$script:Queue.Count
+    $ui.BtnClearQueue.IsEnabled = [bool]$script:Queue.Count
+    $sel = $ui.LstQueue.SelectedIndex
+    $ui.BtnUp.IsEnabled = $sel -gt 0
+    $ui.BtnDown.IsEnabled = $sel -ge 0 -and $sel -lt $script:Queue.Count - 1
+    $ui.BtnRemoveQueue.IsEnabled = $sel -ge 0
+    if (-not $script:Now) { Show-NowPlaying; if ($script:NextUp) { Show-StageState } }
+}
+
+function Add-ToQueue {
+    $s = $script:UI.LstSongs.SelectedItem
+    if (-not $s) { Set-Status 'Pick a song first.' 'Warn'; return }
+    $singers = @($script:Settings.Singers | Select-Object -First 12)
+    $name = Read-AppText "Who's singing $($s.Title)?" 'Add to queue' '' 'Add to queue' $singers
+    if ($null -eq $name) { return }
+    $name = $name.Trim()
+    $q = New-Object KpCore.QueueItem
+    $q.Singer = $(if ($name) { $name } else { 'Someone' }); $q.Song = $s
+    $script:Queue.Add($q)
+    if (-not $script:Now) { $script:NextUp = $true }
+    if ($name) { $script:Settings.Singers = @($name) + @($script:Settings.Singers | Where-Object { $_ -ne $name }) | Select-Object -First 30; Save-AppSetting }
+    Save-Queue
+    Set-Status "$($q.Singer) is in the queue with $($s.Title) ($($script:Queue.Count) waiting)."
+}
+
+function Move-QueueItem([int]$By) {
+    $ui = $script:UI
+    $i = $ui.LstQueue.SelectedIndex
+    $j = $i + $By
+    if ($i -lt 0 -or $j -lt 0 -or $j -ge $script:Queue.Count) { return }
+    $script:Queue.Move($i, $j)
+    $ui.LstQueue.SelectedIndex = $j
+    Save-Queue
+}
+
+function Remove-QueueItem {
+    $ui = $script:UI
+    $i = $ui.LstQueue.SelectedIndex
+    if ($i -lt 0) { return }
+    $script:Queue.RemoveAt($i)
+    if ($script:Queue.Count) { $ui.LstQueue.SelectedIndex = [Math]::Min($i, $script:Queue.Count - 1) }
+    Save-Queue
+}
+
+function Clear-Queue {
+    if (-not $script:Queue.Count) { return }
+    if (-not (Show-AppMessage $(if ($script:Queue.Count -eq 1) { 'Take the one singer out of the queue?' } else { "Take all $($script:Queue.Count) singers out of the queue?" }) 'Clear queue' 'Clear queue' 'Keep them')) { return }
+    $script:Queue.Clear(); $script:AutoAt = $null; $script:NextUp = $false
+    Save-Queue
+    if (-not $script:Now) { Show-StageState }
+}
+
+function Switch-Favourite([KpCore.Song]$Song) {
+    if (-not $Song) { return }
+    $Song.Favourite = -not $Song.Favourite
+    Save-Known $Song; Update-Tabs
+    if ($script:Tab -eq 'Fav') { Show-Songs }
+}
+
+function Select-Surprise {
+    $ui = $script:UI
+    $n = $ui.LstSongs.Items.Count
+    if (-not $n) { Set-Status 'No songs to pick from.' 'Warn'; return }
+    $ui.LstSongs.SelectedIndex = Get-Random -Maximum $n
+    $ui.LstSongs.ScrollIntoView($ui.LstSongs.SelectedItem)
+    Set-Status "How about $($ui.LstSongs.SelectedItem.Title)?"
+}
+
+function Add-Folder {
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = 'Pick a folder with karaoke files in it (subfolders are read too)'
+    $dlg.ShowNewFolderButton = $false
+    if ($dlg.ShowDialog() -ne 'OK') { return }
+    $p = $dlg.SelectedPath.TrimEnd('\')
+    if ($p.Length -eq 2) { $p += '\' }
+    if (@($script:Settings.Folders) -contains $p) { Set-Status 'That folder is already in the list.'; return }
+    $script:Settings.Folders = @($script:Settings.Folders) + $p
+    Save-AppSetting; Show-Folders; Start-Scan
+}
+
+function Remove-Folder {
+    $sel = $script:UI.LstFolders.SelectedItem
+    if (-not $sel) { return }
+    $script:Settings.Folders = @($script:Settings.Folders | Where-Object { $_ -ne $sel.Path })
+    Save-AppSetting
+    $keep = New-Object 'System.Collections.Generic.List[KpCore.Song]'
+    $root = $sel.Path.TrimEnd('\') + '\'
+    foreach ($s in $script:Songs) { if (-not $s.FilePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { $keep.Add($s) } }
+    Set-Library $keep; Save-Library; Show-Folders
+    Set-Status "Took $($sel.Path) off the list (the files aren't touched)."
+}
+
+# ---------------------------------------------------------------------------
+#  The sing screen: a full-screen stage on a second screen or TV
+# ---------------------------------------------------------------------------
+function Switch-SingScreen {
+    if ($script:SingWindow) { $script:SingWindow.Close(); return }
+    $w = New-Object Windows.Window
+    $w.Title = "$script:AppName - sing screen"
+    $w.WindowStyle = 'None'; $w.ResizeMode = 'NoResize'; $w.Background = [Windows.Media.Brushes]::Black
+    $w.ShowInTaskbar = $true; $w.Icon = $script:Window.Icon
+    $holder = New-Object Windows.Controls.Border
+    $w.Content = $holder
+    $st = New-Stage $holder
+    # The other screen if there is one (a TV), else this one
+    $screens = [System.Windows.Forms.Screen]::AllScreens
+    $mine = [System.Windows.Forms.Screen]::FromHandle((New-Object Windows.Interop.WindowInteropHelper $script:Window).Handle)
+    $target = ($screens | Where-Object { $_.DeviceName -ne $mine.DeviceName } | Select-Object -First 1)
+    if (-not $target) { $target = $mine }
+    $src = [Windows.PresentationSource]::FromVisual($script:Window)
+    $scale = if ($src) { $src.CompositionTarget.TransformToDevice.M11 } else { 1.0 }
+    $b = $target.Bounds
+    $w.WindowStartupLocation = 'Manual'
+    $w.Left = $b.Left / $scale; $w.Top = $b.Top / $scale; $w.Width = $b.Width / $scale; $w.Height = $b.Height / $scale
+    $w.Add_Loaded({ $this.WindowState = 'Maximized' })
+    $w.Add_KeyDown({ param($s, $e)
+        switch ($e.Key) {
+            'Escape' { $s.Close(); $e.Handled = $true }
+            'F11' { $s.Close(); $e.Handled = $true }
+            'Space' { Invoke-Safely { Invoke-Play }; $e.Handled = $true }
+            'Left' { Invoke-Safely { Move-Position ((Get-Position) - 10000) }; $e.Handled = $true }
+            'Right' { Invoke-Safely { Move-Position ((Get-Position) + 10000) }; $e.Handled = $true }
+        }
+    })
+    $w.Add_MouseDoubleClick({ $this.Close() })
+    $w.Tag = $st
+    $w.Add_Closed({ [void]$script:Stages.Remove($this.Tag); $script:SingWindow = $null; $script:UI.BtnSing.Content = 'Sing screen' })
+    $script:SingWindow = $w
+    $script:UI.BtnSing.Content = 'Close sing screen'
+    $w.Show()
+    Show-StageState
+    Set-Status $(if ($target -eq $mine) { 'Sing screen is open on this screen: Esc or a double-click closes it.' } else { 'Sing screen is open on the other screen: Esc or a double-click there closes it.' })
+}
+#endregion SCREEN
+
+# ---------------------------------------------------------------------------
+#  Main window
+# ---------------------------------------------------------------------------
+$mainXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="1360" Height="860" MinWidth="1040" MinHeight="640" WindowStartupLocation="CenterScreen"
+        FontFamily="Segoe UI" FontSize="14" Background="{Page}" Foreground="{Ink}">
+  <Window.Resources>
+STYLES
+  </Window.Resources>
+  <DockPanel x:Name="Root">
+    <Border DockPanel.Dock="Top" Background="{Card}" BorderBrush="{Line}" BorderThickness="0,0,0,1" Padding="18,12">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button x:Name="BtnSing" Content="Sing screen" ToolTip="Show the words full screen on a second screen or TV (F11)"/>
+          <Button x:Name="BtnRescan" Content="Look again" Margin="0" ToolTip="Read the karaoke folders again"/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal">
+          <Image x:Name="ImgLogo" Width="34" Height="34" Margin="0,0,12,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="Karaoke Player" FontSize="20" FontWeight="SemiBold"/>
+            <TextBlock x:Name="TxtSummary" Foreground="{Soft}" FontSize="12"/>
+          </StackPanel>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+    <Border DockPanel.Dock="Bottom" Background="{Card}" BorderBrush="{Line}" BorderThickness="0,1,0,0" Padding="18,10">
+      <DockPanel VerticalAlignment="Center">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button x:Name="BtnLook" Style="{StaticResource Small}"/>
+          <Button x:Name="BtnHelp" Content="Help" Style="{StaticResource Small}"/>
+          <Button x:Name="BtnAbout" Content="About" Style="{StaticResource Small}" Margin="0"/>
+        </StackPanel>
+        <TextBlock x:Name="TxtStatus" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{Soft}" Margin="0,0,16,0"/>
+      </DockPanel>
+    </Border>
+    <Grid Margin="16,14,16,14">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*" MinWidth="420"/><ColumnDefinition Width="14"/><ColumnDefinition Width="1.25*"/></Grid.ColumnDefinitions>
+
+      <!-- Songs -->
+      <DockPanel>
+        <ListBox x:Name="LstTabs" DockPanel.Dock="Top" BorderThickness="0" Background="Transparent" Margin="0,0,0,8" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+          <ListBox.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ListBox.ItemsPanel>
+          <ListBox.ItemContainerStyle>
+            <Style TargetType="ListBoxItem">
+              <Setter Property="Cursor" Value="Hand"/><Setter Property="Foreground" Value="{Ink}"/><Setter Property="FontSize" Value="15"/>
+              <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+                <Border x:Name="P" Background="Transparent" CornerRadius="6" Padding="10,5,10,3" Margin="0,0,6,4">
+                  <StackPanel>
+                    <ContentPresenter Margin="0,0,0,4"/>
+                    <Border x:Name="U" Height="3" CornerRadius="2" Background="Transparent"/>
+                  </StackPanel>
+                </Border>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="P" Property="Background" Value="{Hover}"/></Trigger>
+                  <Trigger Property="IsSelected" Value="True"><Setter Property="FontWeight" Value="SemiBold"/><Setter TargetName="U" Property="Background" Value="{Accent}"/><Setter TargetName="P" Property="Background" Value="{Card}"/></Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate></Setter.Value></Setter>
+            </Style>
+          </ListBox.ItemContainerStyle>
+          <ListBox.ItemTemplate><DataTemplate>
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="{Binding Name}"/>
+              <TextBlock Text="{Binding Count}" FontSize="12" FontWeight="Normal" Foreground="{Ink}" Opacity="0.7" VerticalAlignment="Center" Margin="6,1,0,0"/>
+            </StackPanel>
+          </DataTemplate></ListBox.ItemTemplate>
+        </ListBox>
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+            <TextBlock Text="Sort" Foreground="{Soft}" VerticalAlignment="Center" Margin="12,0,8,0"/>
+            <ComboBox x:Name="CmbSort" Width="130" SelectedIndex="0">
+              <ComboBoxItem Content="Artist"/><ComboBoxItem Content="Title"/><ComboBoxItem Content="Most sung"/><ComboBoxItem Content="Type"/>
+            </ComboBox>
+          </StackPanel>
+          <Button x:Name="BtnClearFind" DockPanel.Dock="Right" Content="Clear" Style="{StaticResource Small}" Margin="8,0,0,0" VerticalAlignment="Center" IsEnabled="False" ToolTip="Empty the find box"/>
+          <Grid>
+            <TextBox x:Name="TxtFind" Height="32" ToolTip="Show only songs with these words (title, artist, type or file name)"/>
+            <StackPanel x:Name="TxtFindHint" Orientation="Horizontal" Margin="11,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
+              <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="{Soft}" VerticalAlignment="Center" Margin="0,1,8,0"/>
+              <TextBlock Text="Find a song or artist" Foreground="{Soft}" VerticalAlignment="Center"/>
+            </StackPanel>
+          </Grid>
+        </DockPanel>
+        <Border x:Name="WorkPanel" DockPanel.Dock="Top" Style="{StaticResource Card}" Padding="14,10" Margin="0,0,0,10" Visibility="Collapsed">
+          <DockPanel>
+            <Button x:Name="BtnStopWork" DockPanel.Dock="Right" Content="Stop" Style="{StaticResource Small}" Margin="14,0,0,0" VerticalAlignment="Center"/>
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock x:Name="WorkLabel" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+              <ProgressBar IsIndeterminate="True" Height="6" Margin="0,8,0,0" Foreground="{Accent}" Background="{Band}" BorderThickness="0"/>
+            </StackPanel>
+          </DockPanel>
+        </Border>
+        <Border DockPanel.Dock="Bottom" Style="{StaticResource Card}" Padding="12,10" Margin="0,10,0,0">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+            <TextBlock Text="Folders" FontWeight="SemiBold" FontSize="12.5" VerticalAlignment="Top" Margin="0,6,12,0"/>
+            <Grid Grid.Column="1" Margin="0,4,0,0">
+              <TextBlock x:Name="TxtNoFolders" Text="None yet." Foreground="{Soft}" FontSize="12" Margin="0,2,0,0"/>
+              <ListBox x:Name="LstFolders" BorderThickness="0" Background="Transparent" MaxHeight="70" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.ItemContainerStyle>
+                  <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}"><Setter Property="Margin" Value="0"/></Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate><DataTemplate>
+                  <TextBlock Text="{Binding Info}" Foreground="{Binding InfoBrush}" FontSize="12" ToolTip="{Binding Path}" TextTrimming="CharacterEllipsis" Margin="-6,-4"/>
+                </DataTemplate></ListBox.ItemTemplate>
+              </ListBox>
+            </Grid>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top" Margin="8,0,0,4">
+              <Button x:Name="BtnAddFolder" Content="Add folder..." Style="{StaticResource Small}"/>
+              <Button x:Name="BtnRemoveFolder" Content="Remove folder" Style="{StaticResource Small}" Margin="0" IsEnabled="False" ToolTip="Take the picked folder off the list (the files aren't touched)"/>
+            </StackPanel>
+            <TextBlock Grid.Row="1" Text="Names" FontWeight="SemiBold" FontSize="12.5" VerticalAlignment="Center" Margin="0,6,12,0"/>
+            <StackPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,6,0,0">
+              <ComboBox x:Name="CmbNames" Width="170" ToolTip="How your karaoke files are named">
+                <ComboBoxItem Content="Artist - Title"/><ComboBoxItem Content="Title - Artist"/>
+              </ComboBox>
+              <TextBlock Text="Disc and track codes at the front are left out." Foreground="{Soft}" FontSize="12" VerticalAlignment="Center" Margin="10,0,0,0" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+          </Grid>
+        </Border>
+        <WrapPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+          <Button x:Name="BtnSingNow" Style="{StaticResource Accent}" ToolTip="Start the picked song now (or double-click it)">
+            <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE720;" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock Text="Sing now"/></StackPanel>
+          </Button>
+          <Button x:Name="BtnAddQueue" Content="Add to queue..." ToolTip="Put a singer in the queue with the picked song"/>
+          <Button x:Name="BtnSurprise" Content="Surprise me" ToolTip="Pick a song at random from the list"/>
+          <Button x:Name="BtnShowFile" Content="Show in folder" Margin="0"/>
+        </WrapPanel>
+        <Border Style="{StaticResource Card}" Padding="6">
+          <Grid>
+            <TextBlock x:Name="TxtNoSongs" Foreground="{Soft}" TextWrapping="Wrap" Margin="10,8" LineHeight="20"/>
+            <ListBox x:Name="LstSongs" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+              <ListBox.ItemTemplate><DataTemplate>
+                <DockPanel>
+                  <Border DockPanel.Dock="Left" Width="54" Height="24" CornerRadius="5" Background="{Band}" BorderBrush="{Line}" BorderThickness="1" Margin="0,0,12,0" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Badge}" FontSize="10.5" FontWeight="SemiBold" Foreground="{Accent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </Border>
+                  <Button DockPanel.Dock="Right" Tag="{Binding}" Content="{Binding Star}" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="{Gold}" Background="Transparent" BorderThickness="0"
+                          Padding="8,6" Margin="8,0,0,0" VerticalAlignment="Center" Cursor="Hand" ToolTip="Favourite">
+                    <Button.Template><ControlTemplate TargetType="Button"><Border x:Name="B" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+                      <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="{Hover}"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Button.Template>
+                  </Button>
+                  <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="14.5" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{Binding Info}" Foreground="{Soft}" FontSize="12" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                    <TextBlock x:Name="PlayedLine" Text="{Binding Played}" Foreground="{Accent}" FontSize="11.5" Margin="0,2,0,0"/>
+                  </StackPanel>
+                </DockPanel>
+                <DataTemplate.Triggers>
+                  <DataTrigger Binding="{Binding Plays}" Value="0"><Setter TargetName="PlayedLine" Property="Visibility" Value="Collapsed"/></DataTrigger>
+                </DataTemplate.Triggers>
+              </DataTemplate></ListBox.ItemTemplate>
+            </ListBox>
+          </Grid>
+        </Border>
+      </DockPanel>
+
+      <!-- Stage, controls and queue -->
+      <Grid Grid.Column="2">
+        <Grid.RowDefinitions><RowDefinition Height="*" MinHeight="260"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Border x:Name="StageFrame" CornerRadius="8" ClipToBounds="True" Background="#0B0716" BorderBrush="{Line}" BorderThickness="1">
+          <Border x:Name="StageHost" CornerRadius="8"/>
+        </Border>
+        <Border Grid.Row="1" Style="{StaticResource Card}" Padding="14,10" Margin="0,10,0,0">
+          <StackPanel>
+            <DockPanel>
+              <TextBlock x:Name="TxtTime" DockPanel.Dock="Right" Foreground="{Soft}" FontSize="13" VerticalAlignment="Center" Margin="12,0,0,0"/>
+              <StackPanel>
+                <TextBlock x:Name="TxtNowTitle" FontWeight="SemiBold" FontSize="15" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="TxtNowSinger" Foreground="{Soft}" FontSize="12" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+              </StackPanel>
+            </DockPanel>
+            <Slider x:Name="SldSeek" Margin="0,8,0,4" Minimum="0" Maximum="1" ToolTip="Go to any part of the song"/>
+            <DockPanel Margin="0,4,0,0">
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="&#xE767;" FontFamily="Segoe MDL2 Assets" Foreground="{Soft}" VerticalAlignment="Center" Margin="0,0,8,0" ToolTip="Volume"/>
+                <Slider x:Name="SldVolume" Width="120" Minimum="0" Maximum="100" ToolTip="Volume"/>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal">
+                <Button x:Name="BtnPlay" Style="{StaticResource Accent}" MinWidth="104" ToolTip="Play or pause (Space)">
+                  <StackPanel Orientation="Horizontal"><TextBlock x:Name="TxtPlayIcon" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock x:Name="TxtPlayWord"/></StackPanel>
+                </Button>
+                <Button x:Name="BtnStop" Style="{StaticResource Icon}" Content="&#xE71A;" ToolTip="Stop the song"/>
+                <Button x:Name="BtnBack" Content="&#x2212;10 s" Padding="10,6" Margin="0,0,6,0" ToolTip="Back 10 seconds (Left)"/>
+                <Button x:Name="BtnFwd" Content="+10 s" Padding="10,6" Margin="0,0,6,0" ToolTip="On 10 seconds (Right)"/>
+              </StackPanel>
+            </DockPanel>
+          </StackPanel>
+        </Border>
+        <Border Grid.Row="2" Style="{StaticResource Card}" Padding="14,10" Margin="0,10,0,0">
+          <DockPanel>
+            <DockPanel DockPanel.Dock="Top">
+              <CheckBox x:Name="ChkAutoNext" DockPanel.Dock="Right" Content="Start the next song by itself" FontSize="12.5" VerticalAlignment="Center" ToolTip="When a song ends, the next singer's song starts 10 seconds later"/>
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="Karaoke night queue" FontWeight="SemiBold" FontSize="15"/>
+                <TextBlock x:Name="TxtQueueCount" Foreground="{Soft}" FontSize="12" VerticalAlignment="Center" Margin="10,1,0,0"/>
+              </StackPanel>
+            </DockPanel>
+            <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+              <Button x:Name="BtnPlayNext" Content="Play next" Style="{StaticResource SmallAccent}" ToolTip="Start the singer at the top of the queue"/>
+              <Button x:Name="BtnUp" Content="Up" Style="{StaticResource Small}"/>
+              <Button x:Name="BtnDown" Content="Down" Style="{StaticResource Small}"/>
+              <Button x:Name="BtnRemoveQueue" Content="Remove" Style="{StaticResource Small}"/>
+              <Button x:Name="BtnClearQueue" Content="Clear queue" Style="{StaticResource Small}" Margin="0"/>
+            </WrapPanel>
+            <Grid Height="132" Margin="0,8,0,0">
+              <TextBlock x:Name="TxtNoQueue" Text="Nobody waiting. Pick a song, then Add to queue... to put a singer in." Foreground="{Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="4,4"/>
+              <ListBox x:Name="LstQueue" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.ItemContainerStyle>
+                  <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}"><Setter Property="Margin" Value="0"/></Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate><DataTemplate>
+                  <DockPanel Margin="-4,-3">
+                    <TextBlock DockPanel.Dock="Left" Width="26" Foreground="{Soft}" FontSize="13" Text="{Binding Number}"/>
+                    <TextBlock Text="{Binding Singer}" FontWeight="SemiBold" FontSize="13.5" Width="130" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{Binding What}" Foreground="{Soft}" FontSize="13" TextTrimming="CharacterEllipsis"/>
+                  </DockPanel>
+                </DataTemplate></ListBox.ItemTemplate>
+              </ListBox>
+            </Grid>
+          </DockPanel>
+        </Border>
+      </Grid>
+    </Grid>
+  </DockPanel>
+</Window>
+'@.Replace('STYLES', $script:Styles)
+
+function Set-Status([string]$Text, [string]$Tone = 'Soft') {
+    $ui = $script:UI
+    if (-not $ui) { return }
+    $ui.TxtStatus.Text = $Text
+    $ui.TxtStatus.Foreground = Get-Brush $Tone
+}
+
+function Invoke-Safely([scriptblock]$Action) {
+    try { & $Action }
+    catch {
+        Write-AppLog "Error: $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)"
+        [void](Show-AppMessage "Something went wrong:`n`n$($_.Exception.Message)")
+    }
+}
+
+# ---------------------------------------------------------------------------
+#  Start
+# ---------------------------------------------------------------------------
+try {
+    $window = New-XamlWindow $mainXaml
+    $script:Window = $window
+    $window.Title = "$script:AppName v$script:AppVersion"
+    $area = [Windows.SystemParameters]::WorkArea
+    $window.Width  = [Math]::Min($area.Width, [Math]::Max(1360, $area.Width * 0.76))
+    $window.Height = [Math]::Min($area.Height, [Math]::Max(860, $area.Height * 0.84))
+    $saved = @("$($script:Settings.Window)" -split ',' | Where-Object { $_ -ne '' })
+    if ($saved.Count -ge 4) {
+        $l = [double]$saved[0]; $tp = [double]$saved[1]; $wd = [double]$saved[2]; $ht = [double]$saved[3]
+        $vs = [Windows.SystemParameters]::VirtualScreenWidth; $vh = [Windows.SystemParameters]::VirtualScreenHeight
+        $vl = [Windows.SystemParameters]::VirtualScreenLeft; $vt = [Windows.SystemParameters]::VirtualScreenTop
+        if ($wd -ge 900 -and $ht -ge 500 -and $l -ge $vl - 50 -and $tp -ge $vt - 50 -and $l + 200 -le $vl + $vs -and $tp + 100 -le $vt + $vh) {
+            $window.WindowStartupLocation = 'Manual'; $window.Left = $l; $window.Top = $tp; $window.Width = $wd; $window.Height = $ht
+            if ($saved.Count -ge 5 -and $saved[4] -eq '1') { $window.WindowState = 'Maximized' }
+        }
+    }
+    $zoom = [Math]::Max(1.0, [Math]::Min(1.3, $area.Width / 1900.0))
+    if ($zoom -gt 1.01) { $window.FindName('Root').LayoutTransform = New-Object Windows.Media.ScaleTransform $zoom, $zoom }
+    $icon = Get-AppIcon
+    if ($icon) { $window.Icon = $icon }
+    $ui = @{}
+    foreach ($n in 'ImgLogo', 'TxtSummary', 'BtnSing', 'BtnRescan', 'BtnLook', 'BtnHelp', 'BtnAbout', 'TxtStatus', 'LstTabs', 'CmbSort', 'BtnClearFind', 'TxtFind', 'TxtFindHint',
+                   'WorkPanel', 'WorkLabel', 'BtnStopWork', 'TxtNoFolders', 'LstFolders', 'BtnAddFolder', 'BtnRemoveFolder', 'CmbNames', 'BtnSingNow', 'BtnAddQueue', 'BtnSurprise', 'BtnShowFile',
+                   'TxtNoSongs', 'LstSongs', 'StageHost', 'TxtTime', 'TxtNowTitle', 'TxtNowSinger', 'SldSeek', 'SldVolume', 'BtnPlay', 'TxtPlayIcon', 'TxtPlayWord', 'BtnStop', 'BtnBack', 'BtnFwd',
+                   'ChkAutoNext', 'TxtQueueCount', 'BtnPlayNext', 'BtnUp', 'BtnDown', 'BtnRemoveQueue', 'BtnClearQueue', 'TxtNoQueue', 'LstQueue') { $ui[$n] = $window.FindName($n) }
+    $script:UI = $ui
+    $ui.ImgLogo.Source = Get-AssetImage 'Karaoke-Player.png'
+
+    $script:Tick = New-Object Windows.Threading.DispatcherTimer ([Windows.Threading.DispatcherPriority]::Render)
+    $script:Tick.Interval = [TimeSpan]::FromMilliseconds(33); $script:Tick.Add_Tick({ try { Update-Playing } catch { $script:Tick.Stop(); Write-AppLog "Tick: $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)"; Set-Status "Playing stopped: $($_.Exception.Message)" 'Bad' } })
+    $script:ScanTimer = New-Object Windows.Threading.DispatcherTimer
+    $script:ScanTimer.Interval = [TimeSpan]::FromMilliseconds(250); $script:ScanTimer.Add_Tick({ Invoke-Safely { Update-Scan } })
+
+    $script:MainStage = New-Stage $ui.StageHost
+    $script:Media.Add_MediaOpened({
+        $n = $script:Now
+        if (-not $n) { return }
+        $n.Ready = $true
+        if ($n.Kind -eq 'Video' -and $script:Media.NaturalVideoWidth -gt 0) { $script:VideoDrawing.Rect = New-Object Windows.Rect 0, 0, $script:Media.NaturalVideoWidth, $script:Media.NaturalVideoHeight }
+    })
+    $script:Media.Add_MediaEnded({ Invoke-Safely { Complete-Song } })
+    $script:Media.Add_MediaFailed({ param($s, $e)
+        $n = $script:Now
+        Stop-Song
+        $why = $e.ErrorException.Message
+        Write-AppLog "Couldn't play $(if ($n) { $n.Song.FilePath }): $why"
+        $what = if ($n) { ":`n$($n.Song.FileName)" } else { '' }
+        [void](Show-AppMessage "Windows couldn't play this file$what`n`nThe file may be damaged, or Windows may need a codec for it from the Microsoft Store (such as the free Web Media Extensions for .ogg files).")
+    })
+
+    $setLook = { $ui.BtnLook.Content = switch ($script:Settings.Look) { 'Dark' { 'Look: Dark' } 'System' { 'Look: Auto' } default { 'Look: Light' } } }
+    & $setLook
+    $ui.BtnLook.ToolTip = 'Light, dark, or the same as Windows. Used the next time the app starts.'
+    $ui.BtnLook.Add_Click({
+        $script:Settings.Look = switch ($script:Settings.Look) { 'Light' { 'Dark' } 'Dark' { 'System' } default { 'Light' } }
+        Save-AppSetting; & $setLook
+        Set-Status 'Look saved. It is used the next time the app starts.'
+    })
+    $ui.BtnHelp.Add_Click({ Show-Help })
+    $ui.BtnAbout.Add_Click({ Show-About -Owner $window })
+
+    # Songs
+    $ui.LstTabs.Add_SelectionChanged({ if ($script:TabsLoading -or -not $ui.LstTabs.SelectedItem) { return }; $script:Tab = $ui.LstTabs.SelectedItem.Key; Invoke-Safely { Show-Songs } })
+    $ui.CmbSort.Add_SelectionChanged({ if ($script:UI) { Invoke-Safely { Show-Songs } } })
+    $ui.BtnClearFind.Add_Click({ $ui.TxtFind.Text = ''; [void]$ui.TxtFind.Focus() })
+    $ui.TxtFind.Add_TextChanged({ $ui.BtnClearFind.IsEnabled = [bool]$ui.TxtFind.Text; $ui.TxtFindHint.Visibility = if ($ui.TxtFind.Text) { 'Collapsed' } else { 'Visible' }; Invoke-Safely { Show-Songs } })
+    $ui.LstSongs.Add_MouseDoubleClick({ param($s, $e) if ($e.OriginalSource -is [Windows.FrameworkElement] -and $e.OriginalSource.TemplatedParent -is [Windows.Controls.Button]) { return }; if ($ui.LstSongs.SelectedItem) { Invoke-Safely { Start-Song $ui.LstSongs.SelectedItem } } })
+    $ui.LstSongs.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [Windows.RoutedEventHandler]{ param($s, $e)
+        $b = $e.OriginalSource
+        if ($b -is [Windows.Controls.Button] -and $b.Tag -is [KpCore.Song]) { Invoke-Safely { Switch-Favourite $b.Tag }; $e.Handled = $true } })
+    $ui.BtnSingNow.Add_Click({ Invoke-Safely { Start-Song $ui.LstSongs.SelectedItem } })
+    $ui.BtnAddQueue.Add_Click({ Invoke-Safely { Add-ToQueue } })
+    $ui.BtnSurprise.Add_Click({ Invoke-Safely { Select-Surprise } })
+    $ui.BtnShowFile.Add_Click({ $s = $ui.LstSongs.SelectedItem; if ($s) { Start-Process explorer.exe "/select,`"$($s.FilePath)`"" } else { Set-Status 'Pick a song first.' 'Warn' } })
+    $ui.BtnRescan.Add_Click({ Invoke-Safely { Start-Scan } })
+    $ui.BtnStopWork.Add_Click({ if ($script:Scan) { $script:Scan.Stop = $true; $ui.WorkLabel.Text = 'Stopping...' } })
+    $ui.BtnAddFolder.Add_Click({ Invoke-Safely { Add-Folder } })
+    $ui.BtnRemoveFolder.Add_Click({ Invoke-Safely { Remove-Folder } })
+    $ui.LstFolders.Add_SelectionChanged({ $ui.BtnRemoveFolder.IsEnabled = [bool]$ui.LstFolders.SelectedItem })
+    $ui.CmbNames.SelectedIndex = if ($script:Settings.TitleFirst -eq 'True') { 1 } else { 0 }
+    $ui.CmbNames.Add_SelectionChanged({
+        $tf = if ($ui.CmbNames.SelectedIndex -eq 1) { 'True' } else { 'False' }
+        if ($tf -eq $script:Settings.TitleFirst) { return }
+        $script:Settings.TitleFirst = $tf; Save-AppSetting
+        Invoke-Safely { Start-Scan }
+    })
+
+    # Playing
+    $ui.BtnPlay.Add_Click({ Invoke-Safely { Invoke-Play } })
+    $ui.BtnStop.Add_Click({ Invoke-Safely { Stop-Song } })
+    $ui.BtnBack.Add_Click({ Invoke-Safely { Move-Position ((Get-Position) - 10000) } })
+    $ui.BtnFwd.Add_Click({ Invoke-Safely { Move-Position ((Get-Position) + 10000) } })
+    $ui.SldSeek.AddHandler([Windows.Controls.Primitives.Thumb]::DragStartedEvent, [Windows.Controls.Primitives.DragStartedEventHandler]{ $script:Dragging = $true })
+    $ui.SldSeek.AddHandler([Windows.Controls.Primitives.Thumb]::DragCompletedEvent, [Windows.Controls.Primitives.DragCompletedEventHandler]{ $script:Dragging = $false; Invoke-Safely { Move-Position ($ui.SldSeek.Value * 1000) } })
+    $ui.SldSeek.Add_ValueChanged({ if (-not $script:SettingBar -and -not $script:Dragging -and $script:Now) { Invoke-Safely { Move-Position ($ui.SldSeek.Value * 1000) } } })
+    $ui.SldVolume.Value = [double]$script:Settings.Volume
+    $ui.SldVolume.Add_ValueChanged({
+        $script:Settings.Volume = [string][int]$ui.SldVolume.Value
+        $script:Media.Volume = $ui.SldVolume.Value / 100
+        if ($script:Now -and $script:Now.Kind -eq 'MIDI') { [KpCore.Midi]::SetVolume($ui.SldVolume.Value / 100) }
+    })
+    $ui.BtnSing.Add_Click({ Invoke-Safely { Switch-SingScreen } })
+
+    # Queue
+    $ui.LstQueue.ItemsSource = $script:Queue
+    $ui.LstQueue.Add_SelectionChanged({ Show-QueueState })
+    $ui.LstQueue.Add_MouseDoubleClick({ $i = $ui.LstQueue.SelectedIndex; if ($i -gt 0) { $script:Queue.Move($i, 0); Save-Queue }; if ($i -ge 0) { Invoke-Safely { Start-NextInQueue } } })
+    $ui.BtnPlayNext.Add_Click({ Invoke-Safely { Start-NextInQueue } })
+    $ui.BtnUp.Add_Click({ Invoke-Safely { Move-QueueItem -1 } })
+    $ui.BtnDown.Add_Click({ Invoke-Safely { Move-QueueItem 1 } })
+    $ui.BtnRemoveQueue.Add_Click({ Invoke-Safely { Remove-QueueItem } })
+    $ui.BtnClearQueue.Add_Click({ Invoke-Safely { Clear-Queue } })
+    $ui.ChkAutoNext.IsChecked = $script:Settings.AutoNext -eq 'True'
+    $ui.ChkAutoNext.Add_Click({ $script:Settings.AutoNext = [string][bool]$ui.ChkAutoNext.IsChecked; Save-AppSetting; if (-not $ui.ChkAutoNext.IsChecked) { $script:AutoAt = $null; if (-not $script:Now) { Show-StageState } } })
+
+    # Keys: Space pauses, Left/Right jump, F11 sing screen (not while typing)
+    $window.Add_PreviewKeyDown({ param($s, $e)
+        if ($e.OriginalSource -is [Windows.Controls.TextBox]) { return }
+        switch ($e.Key) {
+            'Space' { Invoke-Safely { Invoke-Play }; $e.Handled = $true }
+            'Left' { if ($script:Now) { Invoke-Safely { Move-Position ((Get-Position) - 10000) }; $e.Handled = $true } }
+            'Right' { if ($script:Now) { Invoke-Safely { Move-Position ((Get-Position) + 10000) }; $e.Handled = $true } }
+            'F11' { Invoke-Safely { Switch-SingScreen }; $e.Handled = $true }
+        }
+    })
+
+    $window.Add_ContentRendered({ Invoke-Safely { Clear-TempFiles; Read-Known; Read-Library; Read-Queue; Show-QueueState; Show-Folders; Show-NowPlaying; Start-Scan } })
+    $window.Add_Closing({ param($s, $e)
+        if ($script:Scan) { $script:Scan.Stop = $true }
+        if ($script:SingWindow) { $script:SingWindow.Close() }
+        Stop-Song -Quiet
+        Save-Known
+        Clear-TempFiles
+        $b = $window.RestoreBounds
+        if ($b.Width -gt 0 -and $b.Height -gt 0) {
+            $script:Settings.Window = '{0},{1},{2},{3},{4}' -f [int]$b.Left, [int]$b.Top, [int]$b.Width, [int]$b.Height, $(if ($window.WindowState -eq 'Maximized') { 1 } else { 0 })
+        }
+        Save-AppSetting
+    })
+    Write-AppLog "Started v$script:AppVersion from $script:ProgramDir"
+    [void]$window.ShowDialog()
+} catch {
+    $inner = $_.Exception.InnerException
+    $where = if ($inner -and $inner.ErrorRecord) { $inner.ErrorRecord.InvocationInfo.PositionMessage + ' ' + $inner.ErrorRecord.ScriptStackTrace } else { $_.InvocationInfo.PositionMessage }
+    Write-AppLog "Error: $($_.Exception.Message) $where"
+    [void][Windows.MessageBox]::Show("$script:AppName couldn't start:`n`n$($_.Exception.Message)`n`nDetails are in $script:LogPath", $script:AppName, 'OK', 'Error')
+    exit 1
+}

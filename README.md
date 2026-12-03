@@ -1,0 +1,82 @@
+<p align="center">
+  <img src="assets/Karaoke-Player.png" alt="Karaoke Player icon" width="128">
+</p>
+
+# Karaoke Player
+
+Sing along to your karaoke files: CD+G (MP3+G), LRC lyrics with their music, MIDI karaoke and karaoke videos, with a singers queue and a full-screen sing screen.
+
+![Version](https://img.shields.io/badge/version-v1.00-blue) ![Platform](https://img.shields.io/badge/platform-Windows-0078D6) ![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE) ![Licence](https://img.shields.io/badge/licence-MIT-green) ![Last commit](https://img.shields.io/github/last-commit/jason4bury/Karaoke-Player)
+
+## ✨ Features
+
+Karaoke Player is a PowerShell/WPF tool for a karaoke night at home: it plays the karaoke files you already have and shows the words big and clear, turning gold as they're sung.
+
+- **CD+G / MP3+G**: the words and pictures from karaoke discs, as a `.cdg` beside its `.mp3`, or both inside a `.zip`. Drawn the way a karaoke machine draws them.
+- **LRC lyrics with music**: an `.mp3`, `.m4a`, `.wav`, `.wma` or `.flac` with a `.lrc` of the same name. LRC files with word-by-word times light up word by word; plain ones line by line. The line before and the next two lines are shown too, with count-in dots after an instrumental break.
+- **MIDI karaoke**: `.kar` files, and `.mid` files with words in them, played through Windows' own MIDI sound.
+- **Karaoke videos**: `.mp4`, `.m4v`, `.mkv`, `.avi`, `.wmv` and `.mov`.
+- **Your song list**: add your karaoke folders (subfolders are read too) and it lists every song by title and artist, from names like `SF001-01 - Artist - Title` (disc and track codes are left out; **Names** handles `Title - Artist` too). **Find** with **Clear**, sort by artist, title, most sung or type, **Favourites**, **Recently sung** and **Surprise me**.
+- **Karaoke night queue**: **Add to queue...** asks who's singing (names used before are a click away). When a song ends the screen shows who's next; **Play next** starts them, or tick **Start the next song by itself**. Up, Down, Remove and Clear queue; the queue is kept if you close the app.
+- **Sing screen**: the words full screen on a second screen or TV, so the singer sees only the words.
+- Play, pause, stop, jump 10 seconds either way or anywhere with the bar, and volume. Keys: **Space**, **Left**, **Right**, **F11**.
+- Big libraries are fine: the list is remembered, so it's there at once while the folders are read again in the background, and songs on a NAS that's switched off stay listed.
+- Remembers the window's size and place; light and dark looks (or follow Windows), Help and an About box.
+
+## 🖼️ Screenshots
+
+![Karaoke Player main window](docs/screenshots/main-window.png)
+
+## 📋 Requirements
+
+- Windows 10 or 11.
+- Windows PowerShell 5.1 (built into Windows) with .NET Framework 4.7.2 or later.
+- Your own karaoke files. MP3, M4A, WAV, WMA, FLAC and MP4 play out of the box; some other kinds (such as OGG) need a free codec from the Microsoft Store.
+
+## 📦 Installation
+
+1. Download `Karaoke-Player-v1.00.zip` from the [latest release](../../releases/latest) and unzip it wherever you like to keep it.
+2. Double-click **Karaoke Player.cmd** in the unzipped folder. It makes a **Karaoke Player** shortcut there and in the Start menu, and starts the tool. From then on, use the shortcut, the Start menu or a pinned taskbar button.
+
+Nothing is installed and no Windows settings are changed. The shortcut runs the script with PowerShell's execution policy bypassed for that run only.
+
+**From the repo:** clone it and double-click **Start Karaoke Player.cmd**.
+
+### Why no exe
+
+Home tools used to ship as PS2EXE exes, and antivirus programs (ESET among them) kept flagging those exes as generic trojans by mistake. A plain script and a shortcut give the same one-click start without the false alarms, and you can read exactly what runs.
+
+### Build a release
+
+Double-click **Build.cmd** in the repo folder. It reads `build.json`, checks every script for syntax errors and that `$script:AppVersion` matches the newest `CHANGELOG.md` entry, runs PSScriptAnalyzer if it's installed, copies the release files into `..\Builds\Karaoke Player v<version>\`, zips that folder for the GitHub release, refreshes `..\Builds\Karaoke Player.lnk` (what the Home Launcher starts) and scans the result with ESET's command-line scanner if it's installed.
+
+## 🚀 Usage
+
+1. Start Karaoke Player (the shortcut, the Start menu, or **Karaoke Player.cmd**).
+2. Press **Add folder...** (bottom left) and pick the folder with your karaoke files. Add more folders the same way; **Remove folder** takes one off the list without touching the files.
+3. Pick a song and press **Sing now** (or double-click it). **Play** pauses and carries on, the bar goes to any part of the song, and the slider sets the volume.
+4. For a karaoke night, pick a song and press **Add to queue...** for each singer, then **Play next**. **Sing screen** puts the words full screen on the TV.
+
+Keys: **Space** play or pause, **Left** and **Right** jump 10 seconds, **F11** opens or closes the sing screen, **Esc** closes it.
+
+## ⚙️ Configuration
+
+**Where settings live:** everything Karaoke Player stores is in `%APPDATA%\Karaoke Player\`. It stays on your PC and is never inside the repo or the `Builds\` folder, so rebuilding or updating can't touch it.
+
+- `settings.json`: your karaoke folders, how files are named, the volume, singers' names, the look and the window.
+- `library.json`: the songs found last time, so the list is there at once.
+- `songs.json`: favourites, and how often and when each song was sung.
+- `queue.json`: the karaoke night queue.
+- `Karaoke Player.log`: what was played and anything that went wrong.
+
+Songs inside zips are unpacked to `%TEMP%\Karaoke Player\` while they play, and tidied away when the app closes. Nothing is sent anywhere: Karaoke Player doesn't use the internet.
+
+## 📝 Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
+
+## 📄 Licence
+
+[MIT](LICENSE). Copyright (c) 2026 Jason Rhodes.
+
+Created by Jason Rhodes, built with Claude (Anthropic).
