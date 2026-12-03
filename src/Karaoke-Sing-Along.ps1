@@ -1,9 +1,9 @@
 ﻿<#
 .SYNOPSIS
-    Karaoke Player - Sing along to your karaoke files: CD+G, LRC lyrics with music, MIDI karaoke and karaoke videos.
+    Karaoke Sing-Along - Sing along to your karaoke files: CD+G, LRC lyrics with music, MIDI karaoke and karaoke videos.
 
 .DESCRIPTION
-    PowerShell/WPF tool for playing karaoke files.
+    PowerShell/WPF tool for karaoke and singing along to your own music.
 
     Plays CD+G songs (MP3+G: a .cdg beside its .mp3, or both in a zip), LRC lyrics beside
     their music (with word-by-word timing when the LRC has it), MIDI karaoke (.kar, or .mid
@@ -13,9 +13,9 @@
     Project layout (house style):
         <project>\Source\               the git repo (this script is in Source\src\)
         <project>\Source\assets\        icon (.ico) and logo (.png)
-        <project>\Builds\               "Karaoke Player v<version>\" release folders, their zips and
-                                        "Karaoke Player.lnk", made by Build.cmd (no exe)
-    Settings and data: %APPDATA%\Karaoke Player
+        <project>\Builds\               "Karaoke Sing-Along v<version>\" release folders, their zips and
+                                        "Karaoke Sing-Along.lnk", made by Build.cmd (no exe)
+    Settings and data: %APPDATA%\Karaoke Sing-Along
 
 .NOTES
     Author:    Jason Rhodes
@@ -29,18 +29,18 @@
 $ErrorActionPreference = 'Stop'
 
 # The version lives here and in CHANGELOG.md; Build.cmd stops if they disagree.
-# Two-digit minor: 1.00, 1.01 ... 1.10. The release folder is "Karaoke Player v<version>".
-$script:AppName     = 'Karaoke Player'
+# Two-digit minor: 1.00, 1.01 ... 1.10. The release folder is "Karaoke Sing-Along v<version>".
+$script:AppName     = 'Karaoke Sing-Along'
 $script:AppVersion  = '1.00'
-$script:Description = 'PowerShell/WPF tool for playing karaoke files'
+$script:Description = 'PowerShell/WPF tool for karaoke and singing along to your own music'
 $script:Copyright   = 'Copyright (c) 2026 Jason Rhodes'
-$script:RepoUrl     = 'https://github.com/jason4bury/Karaoke-Player'
+$script:RepoUrl     = 'https://github.com/jason4bury/Karaoke-Sing-Along'
 $script:IsPrivate   = $false   # private tools keep their data in <project>\Data, inside the vault
-$script:AppId       = 'jason4bury.Karaoke-Player'   # taskbar ID; the shortcut made by New-KaraokePlayerShortcut.ps1 uses the same one
+$script:AppId       = 'jason4bury.Karaoke-Sing-Along'   # taskbar ID; the shortcut made by New-KaraokeSingAlongShortcut.ps1 uses the same one
 
 # ---------------------------------------------------------------------------
 #  Where is everything? No exe: this script runs from Source\src\ (while
-#  developing) or from a release folder, Builds\Karaoke Player v<version>\ (or
+#  developing) or from a release folder, Builds\Karaoke Sing-Along v<version>\ (or
 #  wherever the release zip was unpacked), with assets\ beside it.
 # ---------------------------------------------------------------------------
 # WPF needs an STA thread. Started any other way, restart in Windows PowerShell with -STA.
@@ -108,12 +108,12 @@ function Get-AssetImage {
 
 function Get-AppIcon {
     <# The window icon as a BitmapFrame of the whole .ico, so the taskbar gets its big, solid sizes. #>
-    $path = Join-Path $script:AssetsDir 'Karaoke-Player.ico'
+    $path = Join-Path $script:AssetsDir 'Karaoke-Sing-Along.ico'
     if (-not (Test-Path -LiteralPath $path)) { return $null }
     try {
         $dec = New-Object Windows.Media.Imaging.IconBitmapDecoder ((New-Object IO.MemoryStream (, [IO.File]::ReadAllBytes($path))), 'None', 'OnLoad')
         return ($dec.Frames | Sort-Object { $_.PixelWidth } -Descending | Select-Object -First 1)
-    } catch { return (Get-AssetImage 'Karaoke-Player.ico') }
+    } catch { return (Get-AssetImage 'Karaoke-Sing-Along.ico') }
 }
 
 function Get-AppSetting {
@@ -502,7 +502,7 @@ function Show-About {
     param([Windows.Window]$Owner)
     $w = New-XamlWindow $script:AboutXaml $Owner
     $w.Title = "About $script:AppName"
-    $w.FindName('AboutLogo').Source       = Get-AssetImage 'Karaoke-Player.png'
+    $w.FindName('AboutLogo').Source       = Get-AssetImage 'Karaoke-Sing-Along.png'
     $w.FindName('AboutName').Text         = $script:AppName
     $w.FindName('AboutVersion').Text      = "Version $script:AppVersion"
     $w.FindName('AboutDescription').Text  = $script:Description
@@ -521,7 +521,7 @@ function Show-About {
 # ---------------------------------------------------------------------------
 $script:HelpText = @'
 WHAT IT DOES
-Karaoke Player plays your karaoke files and shows the words big and clear, turning gold as they're sung. It plays four kinds:
+Karaoke Sing-Along plays your karaoke files, or your own music with sing-along words, and shows the words big and clear, turning gold as they're sung. It plays four kinds of karaoke file:
 CD+G (also called MP3+G): the words and pictures from karaoke discs, as a .cdg file beside an .mp3 with the same name, or both inside a .zip.
 LRC: a song (.mp3, .m4a, .wav, .wma or .flac) with a .lrc lyrics file of the same name beside it. LRC files with word-by-word times light up word by word; plain ones light up line by line.
 MIDI karaoke: .kar files, and .mid files that have words in them. They play through Windows' own MIDI sound.
@@ -1744,7 +1744,7 @@ function Show-StageState {
     $n = $script:Now
     if (-not $n) {
         Set-StageShown 'SVideo' $false; Set-StageShown 'SCdg' $false; Set-StageShown 'SLyrics' $false; Set-StageShown 'SBanner' $false
-        if ($script:NextUp) { Show-NextUp } else { Show-Card '' 'Karaoke Player' 'Pick a song, then Sing now' $script:IdleNote }
+        if ($script:NextUp) { Show-NextUp } else { Show-Card '' 'Karaoke Sing-Along' 'Pick a song, then Sing now' $script:IdleNote }
         return
     }
     Set-StageShown 'SVideo' ($n.Kind -eq 'Video'); Set-StageShown 'SCdg' ($n.Kind -eq 'CD+G')
@@ -2205,9 +2205,9 @@ function Invoke-GetWords([string]$Music) {
     # The words folder is one of the karaoke folders, so its songs show in the list
     if (-not (@($script:Settings.Folders) -contains $words)) { $script:Settings.Folders = @($script:Settings.Folders) + $words }
     Save-AppSetting; Show-Folders
-    $agent = "Karaoke-Player/$($script:AppVersion) ($($script:RepoUrl))"
+    $agent = "Karaoke-Sing-Along/$($script:AppVersion) ($($script:RepoUrl))"
     $script:Fetch = New-Object KpCore.WordsFetcher $words, $script:MissesPath, $agent, ($script:Settings.TitleFirst -eq 'True')
-    if ($env:KARAOKE_PLAYER_LRCLIB) { $script:Fetch.Api = $env:KARAOKE_PLAYER_LRCLIB }   # tests only
+    if ($env:KARAOKE_SINGALONG_LRCLIB) { $script:Fetch.Api = $env:KARAOKE_SINGALONG_LRCLIB }   # tests only
     $script:Fetch.Start($Music)
     $ui = $script:UI
     $ui.WorkPanel.Visibility = 'Visible'; $ui.WorkLabel.Text = 'Getting words...'
@@ -2315,7 +2315,7 @@ STYLES
         <StackPanel Orientation="Horizontal">
           <Image x:Name="ImgLogo" Width="34" Height="34" Margin="0,0,12,0" RenderOptions.BitmapScalingMode="HighQuality"/>
           <StackPanel VerticalAlignment="Center">
-            <TextBlock Text="Karaoke Player" FontSize="20" FontWeight="SemiBold"/>
+            <TextBlock Text="Karaoke Sing-Along" FontSize="20" FontWeight="SemiBold"/>
             <TextBlock x:Name="TxtSummary" Foreground="{Soft}" FontSize="12"/>
           </StackPanel>
         </StackPanel>
@@ -2570,7 +2570,7 @@ try {
                    'TxtNoSongs', 'LstSongs', 'StageHost', 'TxtTime', 'TxtNowTitle', 'TxtNowSinger', 'SldSeek', 'SldVolume', 'BtnPlay', 'TxtPlayIcon', 'TxtPlayWord', 'BtnStop', 'BtnBack', 'BtnFwd',
                    'ChkAutoNext', 'TxtQueueCount', 'BtnPlayNext', 'BtnUp', 'BtnDown', 'BtnRemoveQueue', 'BtnClearQueue', 'TxtNoQueue', 'LstQueue') { $ui[$n] = $window.FindName($n) }
     $script:UI = $ui
-    $ui.ImgLogo.Source = Get-AssetImage 'Karaoke-Player.png'
+    $ui.ImgLogo.Source = Get-AssetImage 'Karaoke-Sing-Along.png'
 
     $script:Tick = New-Object Windows.Threading.DispatcherTimer ([Windows.Threading.DispatcherPriority]::Render)
     $script:Tick.Interval = [TimeSpan]::FromMilliseconds(33); $script:Tick.Add_Tick({ try { Update-Playing } catch { $script:Tick.Stop(); Write-AppLog "Tick: $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)"; Set-Status "Playing stopped: $($_.Exception.Message)" 'Bad' } })

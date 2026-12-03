@@ -1,21 +1,21 @@
 {
-  "AppName": "Karaoke Player",
-  "EntryScript": "src\\Karaoke-Player.ps1",
-  "Icon": "assets\\Karaoke-Player.ico",
+  "AppName": "Karaoke Sing-Along",
+  "EntryScript": "src\\Karaoke-Sing-Along.ps1",
+  "Icon": "assets\\Karaoke-Sing-Along.ico",
   "Side": "Home",
-  "Description": "PowerShell/WPF tool for playing karaoke files",
+  "Description": "PowerShell/WPF tool for karaoke and singing along to your own music",
   "RequireAdmin": false,
   "Release": {
     "Files": {
-      "Karaoke-Player.ps1": "src\\Karaoke-Player.ps1",
-      "New-KaraokePlayerShortcut.ps1": "src\\New-KaraokePlayerShortcut.ps1",
-      "Karaoke Player.cmd": "release\\Karaoke Player.cmd",
-      "assets\\Karaoke-Player.ico": "assets\\Karaoke-Player.ico",
-      "assets\\Karaoke-Player.png": "assets\\Karaoke-Player.png",
+      "Karaoke-Sing-Along.ps1": "src\\Karaoke-Sing-Along.ps1",
+      "New-KaraokeSingAlongShortcut.ps1": "src\\New-KaraokeSingAlongShortcut.ps1",
+      "Karaoke Sing-Along.cmd": "release\\Karaoke Sing-Along.cmd",
+      "assets\\Karaoke-Sing-Along.ico": "assets\\Karaoke-Sing-Along.ico",
+      "assets\\Karaoke-Sing-Along.png": "assets\\Karaoke-Sing-Along.png",
       "README.md": "README.md",
       "CHANGELOG.md": "CHANGELOG.md",
       "LICENSE": "LICENSE"
     },
-    "Shortcut": "New-KaraokePlayerShortcut.ps1"
+    "Shortcut": "New-KaraokeSingAlongShortcut.ps1"
   }
 }

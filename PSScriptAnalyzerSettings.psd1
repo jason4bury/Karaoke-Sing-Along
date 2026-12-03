@@ -1,6 +1,6 @@
-﻿# PSScriptAnalyzer settings for Karaoke-Player.ps1.
+﻿# PSScriptAnalyzer settings for Karaoke-Sing-Along.ps1.
 # Build-Exe.cmd runs it. To run it by hand:
-#   Invoke-ScriptAnalyzer -Path .\src\Karaoke-Player.ps1 -Settings .\PSScriptAnalyzerSettings.psd1
+#   Invoke-ScriptAnalyzer -Path .\src\Karaoke-Sing-Along.ps1 -Settings .\PSScriptAnalyzerSettings.psd1
 @{
     Severity     = @('Error', 'Warning')
     ExcludeRules = @(

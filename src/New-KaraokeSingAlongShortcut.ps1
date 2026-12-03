@@ -1,29 +1,29 @@
 ﻿<#
 .SYNOPSIS
-    Makes (or refreshes) the Karaoke Player shortcut, which starts Karaoke-Player.ps1 without a console window.
+    Makes (or refreshes) the Karaoke Sing-Along shortcut, which starts Karaoke-Sing-Along.ps1 without a console window.
 
 .DESCRIPTION
-    Karaoke Player has no exe: it's a PowerShell script. This makes a Windows shortcut (Karaoke Player.lnk)
+    Karaoke Sing-Along has no exe: it's a PowerShell script. This makes a Windows shortcut (Karaoke Sing-Along.lnk)
     that starts it hidden, with its icon, and with the same taskbar ID (AppUserModelID) the script
     sets for itself, so the taskbar button shows the tool's icon and a pinned button starts the tool.
 
     On Windows 11 the shortcut runs
-        conhost.exe --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File "...\Karaoke-Player.ps1"
+        conhost.exe --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File "...\Karaoke-Sing-Along.ps1"
     which opens no console window at all. On older Windows it runs powershell.exe -WindowStyle Hidden
     from a minimised shortcut instead (a console may flash for a moment).
 
-    A shortcut can only hold a full path, so it's made on the PC that runs the tool: "Karaoke Player.cmd"
-    runs this script, and Build.cmd uses it for "Builds\Karaoke Player.lnk" (what the Home Launcher starts).
+    A shortcut can only hold a full path, so it's made on the PC that runs the tool: "Karaoke Sing-Along.cmd"
+    runs this script, and Build.cmd uses it for "Builds\Karaoke Sing-Along.lnk" (what the Home Launcher starts).
     The execution-policy bypass applies to the tool's own run only; no Windows settings are changed.
 
 .PARAMETER ShortcutPath
-    Where to save the shortcut(s). Default: "Karaoke Player.lnk" next to the script, and in the Start menu.
+    Where to save the shortcut(s). Default: "Karaoke Sing-Along.lnk" next to the script, and in the Start menu.
 
 .PARAMETER Launch
-    Start Karaoke Player from the (first) shortcut afterwards.
+    Start Karaoke Sing-Along from the (first) shortcut afterwards.
 
 .EXAMPLE
-    .\New-KaraokePlayerShortcut.ps1 -Launch
+    .\New-KaraokeSingAlongShortcut.ps1 -Launch
 .NOTES
     Author:    Jason Rhodes
     Copyright: (c) 2026 Jason Rhodes - MIT licence (see LICENSE)
@@ -33,7 +33,7 @@ param(
     [string]$ScriptPath,
     [string]$IconPath,
     [string[]]$ShortcutPath,
-    [string]$AppId = 'jason4bury.Karaoke-Player',
+    [string]$AppId = 'jason4bury.Karaoke-Sing-Along',
     [switch]$Launch
 )
 
@@ -43,17 +43,17 @@ $ErrorActionPreference = 'Stop'
 # powershell.exe -File (as the .cmd does), so the default script path is worked out here instead.
 if (-not $ScriptPath) {
     $here = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Definition }
-    $ScriptPath = Join-Path $here 'Karaoke-Player.ps1'
+    $ScriptPath = Join-Path $here 'Karaoke-Sing-Along.ps1'
 }
 $ScriptPath = (Resolve-Path -LiteralPath $ScriptPath).ProviderPath
 $folder     = Split-Path -Parent $ScriptPath
 if (-not $IconPath) {
     # A release folder has assets\ beside the script; the repo has it beside src\.
-    $IconPath = @((Join-Path $folder 'assets\Karaoke-Player.ico'), (Join-Path (Split-Path -Parent $folder) 'assets\Karaoke-Player.ico')) |
+    $IconPath = @((Join-Path $folder 'assets\Karaoke-Sing-Along.ico'), (Join-Path (Split-Path -Parent $folder) 'assets\Karaoke-Sing-Along.ico')) |
         Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 }
 if (-not $ShortcutPath) {
-    $ShortcutPath = @((Join-Path $folder 'Karaoke Player.lnk'), (Join-Path ([Environment]::GetFolderPath('Programs')) 'Karaoke Player.lnk'))
+    $ShortcutPath = @((Join-Path $folder 'Karaoke Sing-Along.lnk'), (Join-Path ([Environment]::GetFolderPath('Programs')) 'Karaoke Sing-Along.lnk'))
 }
 
 # Files from a downloaded zip carry the "from the internet" mark; clear it on the tool's own files.
@@ -154,7 +154,7 @@ foreach ($p in $ShortcutPath) {
     $dir = Split-Path -Parent $p
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     [HomeToolShortcut.Maker]::Save($p, $target, $arguments, $folder, [string]$IconPath,
-        'Karaoke Player: PowerShell/WPF tool for playing karaoke files', $showCmd, $AppId)
+        'Karaoke Sing-Along: PowerShell/WPF tool for karaoke and singing along to your own music', $showCmd, $AppId)
     Write-Output "Shortcut: $p ($how)"
     $made += $p
 }

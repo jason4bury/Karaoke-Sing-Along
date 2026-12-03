@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Something in Karaoke Player doesn't work as it should
+about: Something in Karaoke Sing-Along doesn't work as it should
 title: ''
 labels: bug
 ---
@@ -15,7 +15,7 @@ A clear description of the problem.
 **What you expected**
 
 **Version and setup**
-- Karaoke Player version (About box):
+- Karaoke Sing-Along version (About box):
 - Exe or script:
 - Windows version:
 

@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: An idea to make Karaoke Player better
+about: An idea to make Karaoke Sing-Along better
 title: ''
 labels: enhancement
 ---
