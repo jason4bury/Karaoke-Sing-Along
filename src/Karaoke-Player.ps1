@@ -79,6 +79,7 @@ $script:LibraryPath  = Join-Path $script:DataDir 'library.json'   # the songs fo
 $script:KnownPath    = Join-Path $script:DataDir 'songs.json'     # favourites and how often each song was sung
 $script:QueuePath    = Join-Path $script:DataDir 'queue.json'     # the karaoke-night queue
 $script:TempDir      = Join-Path $env:TEMP $script:AppName         # songs unpacked from zips, MIDI copies
+$script:MissesPath   = Join-Path $script:DataDir 'words-not-found.txt'   # songs Get words found no words for (skipped for 30 days)
 if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.IO.Compression, System.IO.Compression.FileSystem
@@ -124,6 +125,8 @@ function Get-AppSetting {
         Volume = '80'
         AutoNext = 'False'       # start the next queued song by itself
         Singers = @()            # names used before, newest first
+        WordsFolder = ''         # where Get words saves the words (.lrc) for your own music
+        MusicFolder = ''         # the music folder Get words read last
         Window = ''              # where the window was last: left,top,width,height,maximised
     }
     if (Test-Path -LiteralPath $script:SettingsPath) {
@@ -523,13 +526,14 @@ CD+G (also called MP3+G): the words and pictures from karaoke discs, as a .cdg f
 LRC: a song (.mp3, .m4a, .wav, .wma or .flac) with a .lrc lyrics file of the same name beside it. LRC files with word-by-word times light up word by word; plain ones light up line by line.
 MIDI karaoke: .kar files, and .mid files that have words in them. They play through Windows' own MIDI sound.
 Karaoke videos: .mp4, .m4v, .mkv, .avi, .wmv and .mov files (the words are already in the picture).
+It also lets you sing along with the songs in your own music: see SING-ALONG below.
 
 SETTING UP
 Add folder... picks a folder with karaoke files in it (subfolders are read too); add as many as you like, and Remove folder takes one off the list (the files aren't touched). Look again reads the folders again after you've added songs.
 Song names come from the file names, such as "SF001-01 - Abba - Waterloo": disc and track codes at the front are left out. If your files are named "Title - Artist" instead, change Names to Title - Artist.
 
 FINDING A SONG
-Find shows only the songs with all the words you type (title, artist, type or file name); Clear empties it. Sort puts them in order of artist, title, most sung or type. The tabs show All songs, your Favourites (the star) and Recently sung. Surprise me picks a song at random from the list you're looking at.
+Find shows only the songs with all the words you type (title, artist, type or file name); Clear empties it. Sort puts them in order of artist, title, most sung or type. The tabs show All songs, your Favourites (the star), Recently sung and Sing-along (your own music with words from Get words). Surprise me picks a song at random from the list you're looking at.
 
 SINGING
 Sing now (or double-click a song) starts it straight away. Play pauses and carries on; Stop ends the song; the arrows jump 10 seconds back or on, and the bar under the screen goes to any part of the song. The volume slider sets how loud it is.
@@ -537,6 +541,12 @@ Keys: Space pauses and plays, Left and Right jump 10 seconds, F11 opens or close
 
 KARAOKE NIGHT
 Add to queue... asks who's singing (names you've used before are a click away) and puts them in the queue. Play next starts the singer at the top; when a song ends the screen shows who's next. Tick "Start the next song by itself" and it starts 10 seconds later on its own. Up and Down change the order, Remove takes one out, and Clear queue empties it. The queue is kept if you close the app.
+
+SING-ALONG
+Get words... finds the timed words for the songs in your own music, so you can sing along with the original singers (their voices stay in). The words come free from lrclib.net, which needs the internet; nothing else in the app does.
+The first time, it asks where to keep the words: they go in a folder of their own (Music\Karaoke Words unless you pick another), never beside your music, and your music files are only read, never changed. Then pick your music folder.
+It reads each song's artist and title from its tags (or from its file name, or from Artist\Album folders), and saves the words as "Artist - Title.lrc" in a folder for each artist. Each one remembers which music file it belongs to, so the song shows in the Sing-along tab with a SING badge.
+Songs it has words for already are skipped, and songs with no words on lrclib.net are skipped for 30 days. If you move your music, run Get words again and it finds the new places. Stop ends it at any time; next time it carries on where it stopped.
 
 SING SCREEN
 Sing screen shows the words full screen on a second screen or TV (or on this screen if there's only one), so the singer sees only the words. Esc or a double-click closes it.
@@ -565,7 +575,7 @@ STYLES
     foreach ($line in ($script:HelpText -split "`r?`n")) {
         if ($tb.Inlines.Count) { $tb.Inlines.Add((New-Object Windows.Documents.LineBreak)) }
         $run = New-Object Windows.Documents.Run $line
-        if ($line -cmatch '^[A-Z][A-Z ?]+$') { $run.FontWeight = 'SemiBold'; $run.Foreground = Get-Brush 'Accent' }
+        if ($line -cmatch '^[A-Z][A-Z ?-]+$') { $run.FontWeight = 'SemiBold'; $run.Foreground = Get-Brush 'Accent' }
         $tb.Inlines.Add($run)
     }
     $w.FindName('HelpClose').Add_Click({ [Windows.Window]::GetWindow($this).Close() })
@@ -586,6 +596,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -601,7 +612,7 @@ public class Song : INotifyPropertyChanged {
     bool fav; int plays; string last;
     public string Title { get; set; }
     public string Artist { get; set; }
-    /// <summary>CD+G, Lyrics (LRC), MIDI or Video.</summary>
+    /// <summary>CD+G, Lyrics (LRC), MIDI, Video or Sing-along (your own music with words from Get words).</summary>
     public string Kind { get; set; }
     /// <summary>The music or video file (or, in a zip, its entry name).</summary>
     public string Media { get; set; }
@@ -611,10 +622,10 @@ public class Song : INotifyPropertyChanged {
     public string Zip { get; set; }
     public long ZipLength { get; set; }
     public long ZipTicks { get; set; }
-    public string Key { get { return (string.IsNullOrEmpty(Zip) ? Media : Zip).ToLowerInvariant(); } }
+    public string Key { get { return (Kind == "Sing-along" ? Words : string.IsNullOrEmpty(Zip) ? Media : Zip).ToLowerInvariant(); } }
     public string FilePath { get { return string.IsNullOrEmpty(Zip) ? Media : Zip; } }
     public string FileName { get { return Path.GetFileName(FilePath); } }
-    public string Badge { get { return Kind == "Lyrics" ? "LRC" : Kind.ToUpperInvariant(); } }
+    public string Badge { get { return Kind == "Lyrics" ? "LRC" : Kind == "Sing-along" ? "SING" : Kind.ToUpperInvariant(); } }
     public string Info {
         get {
             string a = string.IsNullOrEmpty(Artist) ? "" : Artist + "  ·  ";
@@ -669,15 +680,15 @@ public static class Store {
     }
     static string S(Dictionary<string, object> r, string k) { object o; return r.TryGetValue(k, out o) && o != null ? o.ToString() : ""; }
     static long L(Dictionary<string, object> r, string k) { object o; try { return r.TryGetValue(k, out o) && o != null ? Convert.ToInt64(o, CultureInfo.InvariantCulture) : 0; } catch { return 0; } }
-    /// <summary>How many are favourites, and how many have been sung.</summary>
-    public static int[] Counts(IEnumerable<Song> songs) { int f = 0, r = 0; foreach (Song s in songs) { if (s.Favourite) f++; if (s.Plays > 0) r++; } return new[] { f, r }; }
+    /// <summary>How many are favourites, how many have been sung, and how many are sing-along songs.</summary>
+    public static int[] Counts(IEnumerable<Song> songs) { int f = 0, r = 0, g = 0; foreach (Song s in songs) { if (s.Favourite) f++; if (s.Plays > 0) r++; if (s.Kind == "Sing-along") g++; } return new[] { f, r, g }; }
     /// <summary>"1,234 songs  ·  900 CD+G, 300 LRC, ..."</summary>
     public static string Summary(ICollection<Song> songs) {
         if (songs.Count == 0) return "No songs yet";
         var parts = new List<string>();
-        foreach (string k in new[] { "CD+G", "LRC", "MIDI", "VIDEO" }) {
+        foreach (string k in new[] { "CD+G", "LRC", "MIDI", "VIDEO", "SING" }) {
             int n = songs.Count(s => s.Badge == k);
-            if (n > 0) parts.Add(n.ToString("N0", CultureInfo.CurrentCulture) + " " + (k == "VIDEO" ? "video" : k));
+            if (n > 0) parts.Add(n.ToString("N0", CultureInfo.CurrentCulture) + " " + (k == "VIDEO" ? "video" : k == "SING" ? "sing-along" : k));
         }
         return songs.Count.ToString("N0", CultureInfo.CurrentCulture) + (songs.Count == 1 ? " song" : " songs") + "  ·  " + string.Join(", ", parts);
     }
@@ -691,6 +702,7 @@ public static class View {
             Song s = o as Song; if (s == null) return false;
             if (tab == "Fav" && !s.Favourite) return false;
             if (tab == "Recent" && s.Plays < 1) return false;
+            if (tab == "Sing" && s.Kind != "Sing-along") return false;
             foreach (string w in words) if (s.Search.IndexOf(w, StringComparison.Ordinal) < 0) return false;
             return true;
         };
@@ -776,6 +788,17 @@ public class Scanner {
             if (!string.IsNullOrEmpty(a)) s.Artist = a;
             Keep(s); return;
         }
+        if (lrc != null && cdg == null) {
+            // Words from Get words: the .lrc lives in the words folder and its [audio:] tag says where the music is
+            string mp = Lyrics.LrcAudio(lrc);
+            if (mp.Length > 0 && File.Exists(mp)) {
+                Song s = NewSong(baseName, "Sing-along", mp, lrc, null);
+                string t, a; Lyrics.LrcTags(lrc, out t, out a);
+                if (!string.IsNullOrEmpty(t)) s.Title = t;
+                if (!string.IsNullOrEmpty(a)) s.Artist = a;
+                Keep(s); return;
+            }
+        }
         string kar = WithExt(files, ".kar");
         if (kar != null) { Keep(NewSong(baseName, "MIDI", kar, "", null)); return; }
         string mid = WithExt(files, ".mid", ".midi");
@@ -811,6 +834,315 @@ public class Scanner {
     }
 
     void Keep(Song s) { s.MakeSearch(); lock (Songs) Songs.Add(s); Found++; }
+}
+
+/// <summary>Reads the artist, title, album and length of a music file (ID3 tags in MP3s; other files give nothing).</summary>
+public static class Tags {
+    public static void Read(string path, out string artist, out string title, out string album, out double seconds) {
+        artist = ""; title = ""; album = ""; seconds = 0;
+        string albumArtist = "";
+        try {
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {
+                byte[] h = new byte[10];
+                long audioStart = 0;
+                if (fs.Read(h, 0, 10) == 10 && h[0] == 'I' && h[1] == 'D' && h[2] == '3' && h[3] >= 2 && h[3] <= 4) {
+                    int size = (h[6] << 21) | (h[7] << 14) | (h[8] << 7) | h[9];
+                    audioStart = 10 + size + ((h[5] & 0x10) != 0 ? 10 : 0);
+                    byte[] tag = new byte[Math.Min(size, 4 * 1024 * 1024)];
+                    int got = fs.Read(tag, 0, tag.Length);
+                    Frames(tag, got, h[3], (h[5] & 0x40) != 0, ref artist, ref title, ref album, ref albumArtist, ref seconds);
+                }
+                bool v1 = false;
+                if (fs.Length > 128) {
+                    fs.Seek(-128, SeekOrigin.End);
+                    byte[] t = new byte[128];
+                    if (fs.Read(t, 0, 128) == 128 && t[0] == 'T' && t[1] == 'A' && t[2] == 'G') {
+                        v1 = true;
+                        Encoding lat = Encoding.GetEncoding(28591);
+                        if (title.Length == 0) title = lat.GetString(t, 3, 30).Split('\0')[0].Trim();
+                        if (artist.Length == 0) artist = lat.GetString(t, 33, 30).Split('\0')[0].Trim();
+                        if (album.Length == 0) album = lat.GetString(t, 63, 30).Split('\0')[0].Trim();
+                    }
+                }
+                if (artist.Length == 0) artist = albumArtist;
+                if (seconds <= 0 && path.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase)) seconds = Mp3Seconds(fs, audioStart, v1);
+            }
+        } catch { }
+    }
+
+    static void Frames(byte[] tag, int len, int ver, bool ext, ref string artist, ref string title, ref string album, ref string albumArtist, ref double seconds) {
+        int pos = 0;
+        if (ext && len > 4) pos = ver == 4 ? Syncsafe(tag, 0) : (Big(tag, 0) + 4);
+        int idLen = ver == 2 ? 3 : 4, hdr = ver == 2 ? 6 : 10;
+        while (pos >= 0 && pos + hdr <= len) {
+            if (tag[pos] == 0) break;
+            string id = Encoding.ASCII.GetString(tag, pos, idLen);
+            int size = ver == 2 ? (tag[pos + 3] << 16) | (tag[pos + 4] << 8) | tag[pos + 5] : ver == 4 ? Syncsafe(tag, pos + 4) : Big(tag, pos + 4);
+            int start = pos + hdr;
+            if (size <= 0 || start + size > len) break;
+            switch (id) {
+                case "TPE1": case "TP1": artist = Text(tag, start, size); break;
+                case "TPE2": case "TP2": albumArtist = Text(tag, start, size); break;
+                case "TIT2": case "TT2": title = Text(tag, start, size); break;
+                case "TALB": case "TAL": album = Text(tag, start, size); break;
+                case "TLEN": case "TLE":
+                    double ms; if (double.TryParse(Text(tag, start, size), NumberStyles.Float, CultureInfo.InvariantCulture, out ms) && ms > 0) seconds = ms / 1000.0;
+                    break;
+            }
+            pos = start + size;
+        }
+    }
+
+    static int Big(byte[] b, int i) { return (b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]; }
+    static int Syncsafe(byte[] b, int i) { return ((b[i] & 0x7F) << 21) | ((b[i + 1] & 0x7F) << 14) | ((b[i + 2] & 0x7F) << 7) | (b[i + 3] & 0x7F); }
+
+    static string Text(byte[] b, int off, int n) {
+        if (n < 2) return "";
+        int enc = b[off]; off++; n--;
+        string s;
+        if (enc == 1) {
+            if (n >= 2 && b[off] == 0xFE && b[off + 1] == 0xFF) s = Encoding.BigEndianUnicode.GetString(b, off + 2, n - 2);
+            else if (n >= 2 && b[off] == 0xFF && b[off + 1] == 0xFE) s = Encoding.Unicode.GetString(b, off + 2, n - 2);
+            else s = Encoding.Unicode.GetString(b, off, n);
+        }
+        else if (enc == 2) s = Encoding.BigEndianUnicode.GetString(b, off, n);
+        else if (enc == 3) s = Encoding.UTF8.GetString(b, off, n);
+        else s = Encoding.GetEncoding(28591).GetString(b, off, n);
+        return s.Split('\0')[0].Trim();
+    }
+
+    static readonly int[] Rate1 = { 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 };
+    static readonly int[] Rate2 = { 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 };
+    static readonly int[] Hz = { 44100, 48000, 32000 };
+
+    /// <summary>How long an MP3 plays, from its first frame (exact for VBR files with a Xing/Info header, close for the rest).</summary>
+    static double Mp3Seconds(FileStream fs, long start, bool v1) {
+        byte[] b = new byte[65536];
+        fs.Seek(start, SeekOrigin.Begin);
+        int n = fs.Read(b, 0, b.Length);
+        for (int i = 0; i + 4 < n; i++) {
+            if (b[i] != 0xFF || (b[i + 1] & 0xE0) != 0xE0) continue;
+            int ver = (b[i + 1] >> 3) & 3, layer = (b[i + 1] >> 1) & 3, br = b[i + 2] >> 4, sr = (b[i + 2] >> 2) & 3;
+            if (ver == 1 || layer != 1 || br == 0 || br == 15 || sr == 3) continue;
+            bool mpeg1 = ver == 3;
+            int hz = Hz[sr] / (mpeg1 ? 1 : ver == 2 ? 2 : 4);
+            int kbps = (mpeg1 ? Rate1 : Rate2)[br];
+            int perFrame = mpeg1 ? 1152 : 576;
+            bool mono = (b[i + 3] >> 6) == 3;
+            int side = mpeg1 ? (mono ? 17 : 32) : (mono ? 9 : 17);
+            int x = i + 4 + side;
+            if (x + 12 < n) {
+                string tag = Encoding.ASCII.GetString(b, x, 4);
+                if ((tag == "Xing" || tag == "Info") && (b[x + 7] & 1) != 0) { int frames = Big(b, x + 8); if (frames > 0) return (double)frames * perFrame / hz; }
+            }
+            int v = i + 4 + 32;
+            if (v + 18 < n && Encoding.ASCII.GetString(b, v, 4) == "VBRI") { int frames = Big(b, v + 14); if (frames > 0) return (double)frames * perFrame / hz; }
+            long bytes = fs.Length - start - i - (v1 ? 128 : 0);
+            return bytes * 8.0 / (kbps * 1000.0);
+        }
+        return 0;
+    }
+}
+
+/// <summary>
+/// Get words: finds the timed words (synced LRC) for songs in your own music on lrclib.net (free, no key needed)
+/// and saves each as an .lrc in the words folder, with an [audio:] tag saying which music file it belongs to.
+/// Music files are only read, never changed.
+/// </summary>
+public class WordsFetcher {
+    public volatile bool Done, Stop;
+    public volatile int Total, Checked, Saved, Had, Missed, Skipped, NoName;
+    public volatile string Current = "", Error = "";
+    /// <summary>Songs it found words for, and songs it didn't ("Artist - Title").</summary>
+    public List<string> FoundList = new List<string>(), MissedList = new List<string>();
+    public string Api = "https://lrclib.net/api/search";
+    public int Pause = 300;
+    readonly string wordsDir, missesPath, agent;
+    readonly bool titleFirst;
+
+    public WordsFetcher(string wordsDir, string missesPath, string agent, bool titleFirst) {
+        this.wordsDir = wordsDir; this.missesPath = missesPath; this.agent = agent; this.titleFirst = titleFirst;
+    }
+
+    public void Start(string musicDir) {
+        Task.Run(() => { try { Run(musicDir); } catch (Exception e) { Error = e.Message; } Done = true; });
+    }
+
+    void Run(string musicDir) {
+        try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; } catch { }
+        Directory.CreateDirectory(wordsDir);
+        Current = "Reading the words you already have...";
+        var have = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string l in Safe(() => Directory.GetFiles(wordsDir, "*.lrc", SearchOption.AllDirectories))) { string a = Lyrics.LrcAudio(l); if (a.Length > 0) have.Add(a); }
+        var misses = LoadMisses();
+        Current = "Looking through your music...";
+        var files = new List<string>();
+        Collect(musicDir.TrimEnd('\\'), files, 0);
+        files.Sort(StringComparer.OrdinalIgnoreCase);
+        Total = files.Count;
+        int fails = 0;
+        foreach (string f in files) {
+            if (Stop) break;
+            Current = Path.GetFileName(f);
+            try {
+                if (have.Contains(f)) { Had++; continue; }
+                DateTime when;
+                if (misses.TryGetValue(f, out when) && (DateTime.Now - when).TotalDays < 30) { Skipped++; continue; }
+                string artist, title, album; double secs;
+                Describe(f, musicDir, out artist, out title, out album, out secs);
+                if (artist.Length == 0 || title.Length == 0) { NoName++; continue; }
+                string name = artist + " - " + title;
+                string target = Path.Combine(wordsDir, Clean(artist), Clean(name) + ".lrc");
+                if (File.Exists(target)) {
+                    string old = Lyrics.LrcAudio(target);
+                    if (old.Length > 0 && File.Exists(old)) { Had++; continue; }   // the same song, another copy of it
+                    // The music it was saved for has moved: point the words at this copy
+                    string text = Lyrics.ReadText(target);
+                    text = Regex.Replace(text, @"^\[audio:.*\]\s*$", "[audio:" + f + "]", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                    File.WriteAllText(target, text, new UTF8Encoding(false));
+                    Had++; continue;
+                }
+                string json = Get(Api + "?track_name=" + Uri.EscapeDataString(title) + "&artist_name=" + Uri.EscapeDataString(artist));
+                if (json == null) {
+                    if (++fails >= 3) { Error = "Couldn't reach lrclib.net (is the internet on?)"; break; }
+                    continue;
+                }
+                fails = 0;
+                string synced = Pick(json, artist, title, album, secs);
+                if (synced == null) { misses[f] = DateTime.Now; Missed++; lock (MissedList) MissedList.Add(name); }
+                else {
+                    Directory.CreateDirectory(Path.GetDirectoryName(target));
+                    var sb = new StringBuilder();
+                    sb.Append("[ar:").Append(artist).Append("]\n[ti:").Append(title).Append("]\n");
+                    if (album.Length > 0) sb.Append("[al:").Append(album).Append("]\n");
+                    sb.Append("[by:lrclib.net]\n[audio:").Append(f).Append("]\n");
+                    sb.Append(synced.Replace("\r\n", "\n").Trim()).Append("\n");
+                    File.WriteAllText(target, sb.ToString(), new UTF8Encoding(false));
+                    have.Add(f); Saved++; lock (FoundList) FoundList.Add(name);
+                }
+                if (Pause > 0) Thread.Sleep(Pause);
+            } catch (Exception e) { Error = e.Message; }
+            finally { Checked++; if (Checked % 25 == 0) SaveMisses(misses); }
+        }
+        SaveMisses(misses);
+        Current = "";
+    }
+
+    static IEnumerable<string> Safe(Func<IEnumerable<string>> f) { try { return f(); } catch { return new string[0]; } }
+
+    void Collect(string dir, List<string> files, int depth) {
+        if (Stop || depth > 30) return;
+        string name = Path.GetFileName(dir);
+        if (depth > 0 && (name.StartsWith("$") || name.Equals("System Volume Information", StringComparison.OrdinalIgnoreCase))) return;
+        if (string.Equals(dir.TrimEnd('\\'), wordsDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return;
+        foreach (string f in Safe(() => Directory.GetFiles(dir)))
+            if (Scanner.AudioExt.Any(x => f.EndsWith(x, StringComparison.OrdinalIgnoreCase))) {
+                // A karaoke track (music with its own .cdg or .lrc beside it) already has words
+                string b = Path.Combine(dir, Path.GetFileNameWithoutExtension(f));
+                if (!File.Exists(b + ".cdg") && !File.Exists(b + ".lrc")) files.Add(f);
+            }
+        foreach (string s in Safe(() => Directory.GetDirectories(dir))) Collect(s, files, depth + 1);
+    }
+
+    /// <summary>The song's artist and title: from its tags, else its file name, else its Artist\Album\ folders.</summary>
+    void Describe(string f, string root, out string artist, out string title, out string album, out double secs) {
+        Tags.Read(f, out artist, out title, out album, out secs);
+        if (artist.Length == 0 || title.Length == 0) {
+            string t, a; Names.Parse(Path.GetFileNameWithoutExtension(f), titleFirst, out t, out a);
+            t = Regex.Replace(t, @"^\d{1,3}[\s._-]+", "").Trim();
+            if (title.Length == 0) title = t;
+            if (artist.Length == 0) artist = a;
+            if (artist.Length == 0) {
+                // Music\Artist\Album\01 Song.mp3
+                DirectoryInfo albumDir = Directory.GetParent(f), artistDir = albumDir == null ? null : albumDir.Parent;
+                string r = root.TrimEnd('\\');
+                if (artistDir != null && artistDir.FullName.Length > r.Length && artistDir.FullName.StartsWith(r, StringComparison.OrdinalIgnoreCase)) {
+                    artist = artistDir.Name;
+                    if (album.Length == 0) album = albumDir.Name;
+                }
+            }
+        }
+    }
+
+    /// <summary>The best synced words in an lrclib search result: same artist and title, about the same length.</summary>
+    public static string Pick(string json, string artist, string title, string album, double secs) {
+        var rows = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<List<Dictionary<string, object>>>(json);
+        if (rows == null) return null;
+        string na = Norm(artist), nt = Norm(Regex.Replace(title, @"\s*[\(\[].*?[\)\]]", "")), nl = Norm(album);
+        if (nt.Length == 0) nt = Norm(title);
+        string best = null; double bestScore = double.MaxValue;
+        foreach (var r in rows) {
+            object o;
+            if (r.TryGetValue("instrumental", out o) && o is bool && (bool)o) continue;
+            string synced = r.TryGetValue("syncedLyrics", out o) && o != null ? o.ToString() : "";
+            if (synced.Trim().Length == 0) continue;
+            string ra = Norm(r.TryGetValue("artistName", out o) && o != null ? o.ToString() : "");
+            string rt = Norm(r.TryGetValue("trackName", out o) && o != null ? o.ToString() : "");
+            if (!(ra.Contains(na) || na.Contains(ra)) || ra.Length == 0) continue;
+            if (!(rt.Contains(nt) || nt.Contains(rt)) || rt.Length == 0) continue;
+            double dur = 0;
+            try { if (r.TryGetValue("duration", out o) && o != null) dur = Convert.ToDouble(o, CultureInfo.InvariantCulture); } catch { }
+            double score = 0;
+            if (secs > 0 && dur > 0) { double d = Math.Abs(dur - secs); if (d > 8) continue; score += d; }
+            if (rt != nt) score += 5;
+            string rl = Norm(r.TryGetValue("albumName", out o) && o != null ? o.ToString() : "");
+            if (nl.Length > 0 && rl != nl) score += 2;
+            if (score < bestScore) { bestScore = score; best = synced; }
+        }
+        return best;
+    }
+
+    static string Norm(string s) {
+        s = (s ?? "").ToLowerInvariant().Normalize(NormalizationForm.FormD);
+        var sb = new StringBuilder();
+        foreach (char c in s) if (char.IsLetterOrDigit(c)) sb.Append(c);
+        string r = sb.ToString();
+        return r.StartsWith("the") && r.Length > 6 ? r.Substring(3) : r;
+    }
+
+    static string Clean(string s) {
+        foreach (char c in Path.GetInvalidFileNameChars()) s = s.Replace(c, '_');
+        s = s.Trim().TrimEnd('.');
+        return s.Length > 120 ? s.Substring(0, 120).Trim() : (s.Length == 0 ? "_" : s);
+    }
+
+    string Get(string url) {
+        for (int tries = 0; tries < 4; tries++) {
+            if (Stop) return null;
+            try {
+                HttpWebRequest q = (HttpWebRequest)WebRequest.Create(url);
+                q.UserAgent = agent; q.Accept = "application/json"; q.Timeout = 20000; q.ReadWriteTimeout = 20000;
+                using (WebResponse resp = q.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8)) return sr.ReadToEnd();
+            } catch (WebException e) {
+                HttpWebResponse hr = e.Response as HttpWebResponse;
+                if (hr != null && hr.StatusCode == HttpStatusCode.NotFound) return "[]";
+                if (hr != null && (int)hr.StatusCode == 429) { Thread.Sleep(10000 * (tries + 1)); continue; }
+                if (tries < 1) { Thread.Sleep(2000); continue; }
+                return null;
+            }
+        }
+        return null;
+    }
+
+    Dictionary<string, DateTime> LoadMisses() {
+        var d = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        try {
+            if (File.Exists(missesPath))
+                foreach (string l in File.ReadAllLines(missesPath, Encoding.UTF8)) {
+                    string[] p = l.Split('\t'); DateTime t;
+                    if (p.Length == 2 && DateTime.TryParseExact(p[0], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out t)) d[p[1]] = t;
+                }
+        } catch { }
+        return d;
+    }
+
+    void SaveMisses(Dictionary<string, DateTime> d) {
+        try { File.WriteAllLines(missesPath, d.Where(k => (DateTime.Now - k.Value).TotalDays < 30).Select(k => k.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "\t" + k.Key), new UTF8Encoding(false)); } catch { }
+    }
+
+    /// <summary>Forget the songs it couldn't find, so the next Get words asks again.</summary>
+    public static void ForgetMisses(string path) { try { if (File.Exists(path)) File.Delete(path); } catch { } }
 }
 
 public static class Names {
@@ -871,7 +1203,7 @@ public static class Lyrics {
     static readonly Regex TimeTag = new Regex(@"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]");
     static readonly Regex WordTag = new Regex(@"<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>");
 
-    static string ReadText(string path) {
+    public static string ReadText(string path) {
         byte[] b = File.ReadAllBytes(path);
         string s;
         try { s = new UTF8Encoding(false, true).GetString(b); }
@@ -896,6 +1228,17 @@ public static class Lyrics {
                 if (m.Groups[1].Value.ToLowerInvariant() == "ti") title = m.Groups[2].Value.Trim(); else artist = m.Groups[2].Value.Trim();
             }
         } catch { }
+    }
+
+    /// <summary>The music file an LRC from Get words belongs to (its [audio:] tag), or "".</summary>
+    public static string LrcAudio(string path) {
+        try {
+            foreach (string l in ReadText(path).Split('\n').Take(40)) {
+                Match m = Regex.Match(l.Trim(), @"^\[audio:(.*)\]$", RegexOptions.IgnoreCase);
+                if (m.Success) return m.Groups[1].Value.Trim();
+            }
+        } catch { }
+        return "";
     }
 
     /// <summary>Reads an LRC file: line times [mm:ss.xx] and, in enhanced LRC, word times &lt;mm:ss.xx&gt;.</summary>
@@ -1206,8 +1549,10 @@ $script:Songs = New-Object 'System.Collections.ObjectModel.ObservableCollection[
 $script:ByKey = @{}
 $script:Known = @{}    # song key -> @{ Fav; Plays; Last }
 $script:Queue = New-Object 'System.Collections.ObjectModel.ObservableCollection[KpCore.QueueItem]'
-$script:Tab = ''       # '', 'Fav' or 'Recent'
+$script:Tab = ''       # '', 'Fav', 'Recent' or 'Sing'
 $script:Scan = $null
+$script:Fetch = $null     # Get words, while it runs
+$script:ScanNote = $null  # what Get words found, shown after the list is read again
 
 function Read-Known {
     $script:Known = @{}
@@ -1265,7 +1610,7 @@ function Set-Library($List) {
 }
 
 function Start-Scan {
-    if ($script:Scan) { return }
+    if ($script:Scan -or $script:Fetch) { return }
     $folders = @($script:Settings.Folders | Where-Object { $_ })
     if (-not $folders.Count) { Show-Songs; return }
     $script:Scan = New-Object KpCore.Scanner ($script:Settings.TitleFirst -eq 'True'), $script:Songs
@@ -1284,7 +1629,7 @@ function Update-Scan {
     if (-not $sc.Done) { return }
     $script:ScanTimer.Stop(); $script:Scan = $null
     $ui.WorkPanel.Visibility = 'Collapsed'
-    if ($sc.Stop) { Set-Status 'Stopped looking: the list is as it was.'; return }
+    if ($sc.Stop) { $script:ScanNote = $null; Set-Status 'Stopped looking: the list is as it was.'; return }
     $missing = @($script:Settings.Folders | Where-Object { $_ -and -not (Test-Path -LiteralPath $_) })
     $list = New-Object 'System.Collections.Generic.List[KpCore.Song]'
     foreach ($s in $sc.Songs) { $list.Add($s) }
@@ -1293,9 +1638,11 @@ function Update-Scan {
     Set-Library $list
     Save-Library
     $msg = 'Found {0:N0} songs.' -f $list.Count
+    $warn = $false
+    if ($script:ScanNote) { $msg = $script:ScanNote.Text; $warn = $script:ScanNote.Warn; $script:ScanNote = $null }
     if ($missing.Count) { $msg += " Couldn't reach: $($missing -join ', ') (its songs from last time are still listed)." }
     if ($sc.Error) { $msg += " Problem: $($sc.Error)" }
-    Set-Status $msg $(if ($missing.Count -or $sc.Error) { 'Warn' } else { 'Soft' })
+    Set-Status $msg $(if ($missing.Count -or $sc.Error -or $warn) { 'Warn' } else { 'Soft' })
     Show-Folders
 }
 
@@ -1423,7 +1770,7 @@ function Update-Words([double]$T) {
     }
     $first = $lines[0]
     if ($T -lt $first.Start - 4000 -and $first.Start -gt 6000) {
-        if ($n.Shown -ne -10) { Show-Card $n.Who $n.Song.Title $n.Song.Artist $n.Song.Kind.Replace('Lyrics', 'LRC'); $n.Shown = -10 }
+        if ($n.Shown -ne -10) { Show-Card $n.Who $n.Song.Title $n.Song.Artist $(if ($n.Kind -eq 'Sing-along') { 'Sing along with the original' } else { $n.Song.Badge }); $n.Shown = -10 }
         return
     }
     # The line being sung (or the last one sung)
@@ -1523,7 +1870,7 @@ function Start-Song {
             $n.Ready = $true
         }
         default {
-            if ($Song.Kind -eq 'Lyrics') { $n.Lines = [KpCore.Lyrics]::ReadLrc($f.Words) }
+            if ($Song.Kind -in 'Lyrics', 'Sing-along') { $n.Lines = [KpCore.Lyrics]::ReadLrc($f.Words) }
             if ($Song.Kind -eq 'CD+G') {
                 $n.Cdg = New-Object KpCore.Cdg (, [IO.File]::ReadAllBytes($f.Words))
                 [void]$n.Cdg.AdvanceTo(0); $script:CdgBitmap.WritePixels($script:CdgRect, $n.Cdg.Frame, 1200, 0)
@@ -1701,11 +2048,12 @@ function Show-Songs {
     $shown = $ui.LstSongs.Items.Count
     $ui.TxtNoSongs.Visibility = if ($shown) { 'Collapsed' } else { 'Visible' }
     $ui.TxtNoSongs.Text = if (-not @($script:Settings.Folders).Count) {
-        "No karaoke folders yet.`n`nAdd folder... (below) picks a folder with your karaoke files in it: CD+G songs (a .cdg with its .mp3, or both in a zip), LRC lyrics with their music, MIDI karaoke (.kar) or karaoke videos."
+        "No karaoke folders yet.`n`nAdd folder... (below) picks a folder with your karaoke files in it: CD+G songs (a .cdg with its .mp3, or both in a zip), LRC lyrics with their music, MIDI karaoke (.kar) or karaoke videos.`n`nNo karaoke files? Get words... (at the top) lets you sing along with the songs in your own music."
     } elseif ($script:Scan) { 'Looking for songs...' }
     elseif (-not $script:Songs.Count) { 'No karaoke songs found in these folders. Help lists the kinds of files it plays.' }
     elseif ($script:Tab -eq 'Fav' -and -not $ui.TxtFind.Text) { 'No favourites yet: the star beside a song marks it.' }
     elseif ($script:Tab -eq 'Recent' -and -not $ui.TxtFind.Text) { 'Nothing sung yet.' }
+    elseif ($script:Tab -eq 'Sing' -and -not $ui.TxtFind.Text) { "No sing-along songs yet.`n`nGet words... (at the top) finds the timed words for the songs in your own music, so you can sing along with the original singers." }
     else { 'No songs match.' }
     Update-Tabs
 }
@@ -1713,11 +2061,12 @@ function Show-Songs {
 function Update-Tabs {
     $ui = $script:UI
     if (-not $ui) { return }
-    $c = [KpCore.Store]::Counts($script:Songs); $fav = $c[0]; $rec = $c[1]
+    $c = [KpCore.Store]::Counts($script:Songs); $fav = $c[0]; $rec = $c[1]; $sing = $c[2]
     $tabs = @(
         [pscustomobject]@{ Key = ''; Name = 'All songs'; Count = '{0:N0}' -f $script:Songs.Count }
         [pscustomobject]@{ Key = 'Fav'; Name = 'Favourites'; Count = '{0:N0}' -f $fav }
         [pscustomobject]@{ Key = 'Recent'; Name = 'Recently sung'; Count = '{0:N0}' -f $rec }
+        [pscustomobject]@{ Key = 'Sing'; Name = 'Sing-along'; Count = '{0:N0}' -f $sing }
     )
     $script:TabsLoading = $true
     $ui.LstTabs.ItemsSource = $tabs
@@ -1729,7 +2078,8 @@ function Show-Folders {
     $ui = $script:UI
     $rows = foreach ($f in @($script:Settings.Folders)) {
         $ok = Test-Path -LiteralPath $f
-        [pscustomobject]@{ Path = $f; Info = $(if ($ok) { $f } else { "$f  (can't reach it)" }); InfoBrush = $(if ($ok) { Get-Brush 'Ink' } else { Get-Brush 'Warn' }) }
+        $what = if ($f -eq $script:Settings.WordsFolder) { '  (words from Get words)' } else { '' }
+        [pscustomobject]@{ Path = $f; Info = $(if ($ok) { "$f$what" } else { "$f  (can't reach it)" }); InfoBrush = $(if ($ok) { Get-Brush 'Ink' } else { Get-Brush 'Warn' }) }
     }
     $ui.LstFolders.ItemsSource = @($rows)
     $ui.TxtNoFolders.Visibility = if (@($rows).Count) { 'Collapsed' } else { 'Visible' }
@@ -1822,6 +2172,73 @@ function Add-Folder {
     Save-AppSetting; Show-Folders; Start-Scan
 }
 
+function Start-GetWords {
+    <# Get words... asks where the words go (the first time) and which music folder to read. #>
+    if ($script:Fetch) { return }
+    if ($script:Scan) { Set-Status 'Wait until it has finished looking for songs.' 'Warn'; return }
+    if (-not $script:Settings.WordsFolder) {
+        $words = Join-Path ([Environment]::GetFolderPath('MyMusic')) 'Karaoke Words'
+        $use = Show-AppMessage -Title 'Get words' -YesText 'Use this folder' -NoText 'Pick another...' -Text ("Get words finds the timed words for the songs in your own music, so you can sing along with the original singers. The words come free from lrclib.net.`n`nThey're saved as .lrc files in a folder of their own:`n$words`n`nYour music files are only read, never changed.")
+        if (-not $use) {
+            $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+            $dlg.Description = 'Pick a folder for the words (they are kept apart from your music)'
+            $dlg.ShowNewFolderButton = $true
+            if ($dlg.ShowDialog() -ne 'OK') { return }
+            $words = $dlg.SelectedPath
+        }
+        $script:Settings.WordsFolder = $words
+        Save-AppSetting
+    }
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = 'Pick your music folder: Get words looks for the words of every song in it (subfolders too)'
+    $dlg.ShowNewFolderButton = $false
+    if ($script:Settings.MusicFolder -and (Test-Path -LiteralPath $script:Settings.MusicFolder)) { $dlg.SelectedPath = $script:Settings.MusicFolder }
+    if ($dlg.ShowDialog() -ne 'OK') { return }
+    Invoke-GetWords $dlg.SelectedPath
+}
+
+function Invoke-GetWords([string]$Music) {
+    <# Starts looking for words (in the background) for the songs in $Music. #>
+    $words = $script:Settings.WordsFolder
+    if ($Music.TrimEnd('\') -eq $words.TrimEnd('\')) { Set-Status 'That is the words folder: pick the folder your music is in.' 'Warn'; return }
+    $script:Settings.MusicFolder = $Music
+    # The words folder is one of the karaoke folders, so its songs show in the list
+    if (-not (@($script:Settings.Folders) -contains $words)) { $script:Settings.Folders = @($script:Settings.Folders) + $words }
+    Save-AppSetting; Show-Folders
+    $agent = "Karaoke-Player/$($script:AppVersion) ($($script:RepoUrl))"
+    $script:Fetch = New-Object KpCore.WordsFetcher $words, $script:MissesPath, $agent, ($script:Settings.TitleFirst -eq 'True')
+    if ($env:KARAOKE_PLAYER_LRCLIB) { $script:Fetch.Api = $env:KARAOKE_PLAYER_LRCLIB }   # tests only
+    $script:Fetch.Start($Music)
+    $ui = $script:UI
+    $ui.WorkPanel.Visibility = 'Visible'; $ui.WorkLabel.Text = 'Getting words...'
+    $ui.BtnWords.IsEnabled = $false; $ui.BtnRescan.IsEnabled = $false
+    $script:WordsTimer.Start()
+}
+
+function Update-GetWords {
+    $f = $script:Fetch
+    if (-not $f) { $script:WordsTimer.Stop(); return }
+    $ui = $script:UI
+    $ui.WorkLabel.Text = if ($f.Total) { 'Getting words: {0:N0} of {1:N0} songs checked, words found for {2:N0}' -f $f.Checked, $f.Total, $f.Saved } else { $f.Current }
+    $ui.WorkLabel.ToolTip = $f.Current
+    if (-not $f.Done) { return }
+    $script:WordsTimer.Stop(); $script:Fetch = $null
+    $ui.WorkPanel.Visibility = 'Collapsed'
+    $ui.BtnWords.IsEnabled = $true; $ui.BtnRescan.IsEnabled = $true
+    $parts = @()
+    if ($f.Had) { $parts += '{0:N0} already had words' -f $f.Had }
+    if ($f.Missed) { $parts += 'no timed words on lrclib.net for {0:N0}' -f $f.Missed }
+    if ($f.Skipped) { $parts += '{0:N0} not found last time (skipped)' -f $f.Skipped }
+    if ($f.NoName) { $parts += '{0:N0} with no artist or title in their tags or file name' -f $f.NoName }
+    $msg = $(if ($f.Stop) { 'Stopped. ' } else { '' }) + $(switch ($f.Saved) { 0 { 'No new words.' } 1 { 'Got the words for 1 song.' } default { 'Got the words for {0:N0} songs.' -f $f.Saved } })
+    if ($parts.Count) { $p = $parts -join ', '; $msg += ' ' + $p.Substring(0, 1).ToUpper() + $p.Substring(1) + '.' }
+    if ($f.Error) { $msg += " Problem: $($f.Error)" }
+    Set-Status $msg $(if ($f.Error) { 'Warn' } else { 'Soft' })
+    if ($f.Saved -or $f.Had) { $script:Tab = 'Sing' }
+    $script:ScanNote = @{ Text = $msg; Warn = [bool]$f.Error }   # shown again when the list has been read
+    Start-Scan
+}
+
 function Remove-Folder {
     $sel = $script:UI.LstFolders.SelectedItem
     if (-not $sel) { return }
@@ -1891,6 +2308,7 @@ STYLES
     <Border DockPanel.Dock="Top" Background="{Card}" BorderBrush="{Line}" BorderThickness="0,0,0,1" Padding="18,12">
       <DockPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button x:Name="BtnWords" Content="Get words..." ToolTip="Find the timed words for the songs in your own music, so you can sing along with the original singers (free, from lrclib.net)"/>
           <Button x:Name="BtnSing" Content="Sing screen" ToolTip="Show the words full screen on a second screen or TV (F11)"/>
           <Button x:Name="BtnRescan" Content="Look again" Margin="0" ToolTip="Read the karaoke folders again"/>
         </StackPanel>
@@ -2147,7 +2565,7 @@ try {
     $icon = Get-AppIcon
     if ($icon) { $window.Icon = $icon }
     $ui = @{}
-    foreach ($n in 'ImgLogo', 'TxtSummary', 'BtnSing', 'BtnRescan', 'BtnLook', 'BtnHelp', 'BtnAbout', 'TxtStatus', 'LstTabs', 'CmbSort', 'BtnClearFind', 'TxtFind', 'TxtFindHint',
+    foreach ($n in 'ImgLogo', 'TxtSummary', 'BtnWords', 'BtnSing', 'BtnRescan', 'BtnLook', 'BtnHelp', 'BtnAbout', 'TxtStatus', 'LstTabs', 'CmbSort', 'BtnClearFind', 'TxtFind', 'TxtFindHint',
                    'WorkPanel', 'WorkLabel', 'BtnStopWork', 'TxtNoFolders', 'LstFolders', 'BtnAddFolder', 'BtnRemoveFolder', 'CmbNames', 'BtnSingNow', 'BtnAddQueue', 'BtnSurprise', 'BtnShowFile',
                    'TxtNoSongs', 'LstSongs', 'StageHost', 'TxtTime', 'TxtNowTitle', 'TxtNowSinger', 'SldSeek', 'SldVolume', 'BtnPlay', 'TxtPlayIcon', 'TxtPlayWord', 'BtnStop', 'BtnBack', 'BtnFwd',
                    'ChkAutoNext', 'TxtQueueCount', 'BtnPlayNext', 'BtnUp', 'BtnDown', 'BtnRemoveQueue', 'BtnClearQueue', 'TxtNoQueue', 'LstQueue') { $ui[$n] = $window.FindName($n) }
@@ -2158,6 +2576,8 @@ try {
     $script:Tick.Interval = [TimeSpan]::FromMilliseconds(33); $script:Tick.Add_Tick({ try { Update-Playing } catch { $script:Tick.Stop(); Write-AppLog "Tick: $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)"; Set-Status "Playing stopped: $($_.Exception.Message)" 'Bad' } })
     $script:ScanTimer = New-Object Windows.Threading.DispatcherTimer
     $script:ScanTimer.Interval = [TimeSpan]::FromMilliseconds(250); $script:ScanTimer.Add_Tick({ Invoke-Safely { Update-Scan } })
+    $script:WordsTimer = New-Object Windows.Threading.DispatcherTimer
+    $script:WordsTimer.Interval = [TimeSpan]::FromMilliseconds(300); $script:WordsTimer.Add_Tick({ Invoke-Safely { Update-GetWords } })
 
     $script:MainStage = New-Stage $ui.StageHost
     $script:Media.Add_MediaOpened({
@@ -2201,7 +2621,8 @@ try {
     $ui.BtnSurprise.Add_Click({ Invoke-Safely { Select-Surprise } })
     $ui.BtnShowFile.Add_Click({ $s = $ui.LstSongs.SelectedItem; if ($s) { Start-Process explorer.exe "/select,`"$($s.FilePath)`"" } else { Set-Status 'Pick a song first.' 'Warn' } })
     $ui.BtnRescan.Add_Click({ Invoke-Safely { Start-Scan } })
-    $ui.BtnStopWork.Add_Click({ if ($script:Scan) { $script:Scan.Stop = $true; $ui.WorkLabel.Text = 'Stopping...' } })
+    $ui.BtnStopWork.Add_Click({ foreach ($j in @($script:Scan, $script:Fetch)) { if ($j) { $j.Stop = $true; $ui.WorkLabel.Text = 'Stopping...' } } })
+    $ui.BtnWords.Add_Click({ Invoke-Safely { Start-GetWords } })
     $ui.BtnAddFolder.Add_Click({ Invoke-Safely { Add-Folder } })
     $ui.BtnRemoveFolder.Add_Click({ Invoke-Safely { Remove-Folder } })
     $ui.LstFolders.Add_SelectionChanged({ $ui.BtnRemoveFolder.IsEnabled = [bool]$ui.LstFolders.SelectedItem })
@@ -2255,6 +2676,7 @@ try {
     $window.Add_ContentRendered({ Invoke-Safely { Clear-TempFiles; Read-Known; Read-Library; Read-Queue; Show-QueueState; Show-Folders; Show-NowPlaying; Start-Scan } })
     $window.Add_Closing({ param($s, $e)
         if ($script:Scan) { $script:Scan.Stop = $true }
+        if ($script:Fetch) { $script:Fetch.Stop = $true }
         if ($script:SingWindow) { $script:SingWindow.Close() }
         Stop-Song -Quiet
         Save-Known

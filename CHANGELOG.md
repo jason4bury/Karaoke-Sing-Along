@@ -16,6 +16,7 @@ First release.
 - Song list from your karaoke folders, with titles and artists from the file names (disc and track codes left out; Artist - Title or Title - Artist), Find with Clear, Sort, Favourites, Recently sung and Surprise me.
 - Karaoke night queue: Add to queue asks who's singing (with names used before), Next up on the screen between songs, Play next or start by itself after 10 seconds, Up, Down, Remove and Clear queue; kept between runs.
 - Sing screen: the words full screen on a second screen or TV.
+- Get words: free timed words from LRCLIB for the songs in your own music, saved as .lrc files in a words folder of their own (music files untouched), so you can sing along with the original singers; a Sing-along tab lists them.
 - Play, pause, stop, jump 10 seconds, a bar to go anywhere in the song, volume, and keys (Space, Left, Right, F11).
 - Remembers the song list so it shows at once, reads the folders again in the background, and keeps songs from a folder that can't be reached.
 - Remembers the window's size and place; light and dark looks (or follow Windows), Help and an About box.

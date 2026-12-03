@@ -4,7 +4,7 @@
 
 # Karaoke Player
 
-Sing along to your karaoke files: CD+G (MP3+G), LRC lyrics with their music, MIDI karaoke and karaoke videos, with a singers queue and a full-screen sing screen.
+Sing along to your karaoke files: CD+G (MP3+G), LRC lyrics with their music, MIDI karaoke and karaoke videos, or to your own music with free timed words from LRCLIB, with a singers queue and a full-screen sing screen.
 
 ![Version](https://img.shields.io/badge/version-v1.00-blue) ![Platform](https://img.shields.io/badge/platform-Windows-0078D6) ![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE) ![Licence](https://img.shields.io/badge/licence-MIT-green) ![Last commit](https://img.shields.io/github/last-commit/jason4bury/Karaoke-Player)
 
@@ -16,7 +16,8 @@ Karaoke Player is a PowerShell/WPF tool for a karaoke night at home: it plays th
 - **LRC lyrics with music**: an `.mp3`, `.m4a`, `.wav`, `.wma` or `.flac` with a `.lrc` of the same name. LRC files with word-by-word times light up word by word; plain ones line by line. The line before and the next two lines are shown too, with count-in dots after an instrumental break.
 - **MIDI karaoke**: `.kar` files, and `.mid` files with words in them, played through Windows' own MIDI sound.
 - **Karaoke videos**: `.mp4`, `.m4v`, `.mkv`, `.avi`, `.wmv` and `.mov`.
-- **Your song list**: add your karaoke folders (subfolders are read too) and it lists every song by title and artist, from names like `SF001-01 - Artist - Title` (disc and track codes are left out; **Names** handles `Title - Artist` too). **Find** with **Clear**, sort by artist, title, most sung or type, **Favourites**, **Recently sung** and **Surprise me**.
+- **Sing along with your own music**: **Get words...** finds the timed words for the songs in your music folder, free from [LRCLIB](https://lrclib.net) (no account or key). It reads each song's artist and title from its tags (or its file name, or `Artist\Album` folders), checks the length matches, and saves the words as `.lrc` files in a **words folder of their own** (`Music\Karaoke Words` unless you pick another), never beside your music; your music files are only read. They show in the **Sing-along** tab with a SING badge and play with the original singers. Songs it already has words for are skipped, songs LRCLIB hasn't got are skipped for 30 days, and moved music is found again.
+- **Your song list**: add your karaoke folders (subfolders are read too) and it lists every song by title and artist, from names like `SF001-01 - Artist - Title` (disc and track codes are left out; **Names** handles `Title - Artist` too). **Find** with **Clear**, sort by artist, title, most sung or type, **Favourites**, **Recently sung**, **Sing-along** and **Surprise me**.
 - **Karaoke night queue**: **Add to queue...** asks who's singing (names used before are a click away). When a song ends the screen shows who's next; **Play next** starts them, or tick **Start the next song by itself**. Up, Down, Remove and Clear queue; the queue is kept if you close the app.
 - **Sing screen**: the words full screen on a second screen or TV, so the singer sees only the words.
 - Play, pause, stop, jump 10 seconds either way or anywhere with the bar, and volume. Keys: **Space**, **Left**, **Right**, **F11**.
@@ -31,7 +32,7 @@ Karaoke Player is a PowerShell/WPF tool for a karaoke night at home: it plays th
 
 - Windows 10 or 11.
 - Windows PowerShell 5.1 (built into Windows) with .NET Framework 4.7.2 or later.
-- Your own karaoke files. MP3, M4A, WAV, WMA, FLAC and MP4 play out of the box; some other kinds (such as OGG) need a free codec from the Microsoft Store.
+- Your own karaoke files, or your own music for Get words (which needs the internet). MP3, M4A, WAV, WMA, FLAC and MP4 play out of the box; some other kinds (such as OGG) need a free codec from the Microsoft Store.
 
 ## 📦 Installation
 
@@ -55,7 +56,8 @@ Double-click **Build.cmd** in the repo folder. It reads `build.json`, checks eve
 1. Start Karaoke Player (the shortcut, the Start menu, or **Karaoke Player.cmd**).
 2. Press **Add folder...** (bottom left) and pick the folder with your karaoke files. Add more folders the same way; **Remove folder** takes one off the list without touching the files.
 3. Pick a song and press **Sing now** (or double-click it). **Play** pauses and carries on, the bar goes to any part of the song, and the slider sets the volume.
-4. For a karaoke night, pick a song and press **Add to queue...** for each singer, then **Play next**. **Sing screen** puts the words full screen on the TV.
+4. No karaoke files? Press **Get words...** (top right), keep the suggested words folder or pick another, then pick your music folder. When it's done, the **Sing-along** tab lists the songs it found words for.
+5. For a karaoke night, pick a song and press **Add to queue...** for each singer, then **Play next**. **Sing screen** puts the words full screen on the TV.
 
 Keys: **Space** play or pause, **Left** and **Right** jump 10 seconds, **F11** opens or closes the sing screen, **Esc** closes it.
 
@@ -63,13 +65,16 @@ Keys: **Space** play or pause, **Left** and **Right** jump 10 seconds, **F11** o
 
 **Where settings live:** everything Karaoke Player stores is in `%APPDATA%\Karaoke Player\`. It stays on your PC and is never inside the repo or the `Builds\` folder, so rebuilding or updating can't touch it.
 
-- `settings.json`: your karaoke folders, how files are named, the volume, singers' names, the look and the window.
+- `settings.json`: your karaoke folders, the words folder and music folder for Get words, how files are named, the volume, singers' names, the look and the window.
 - `library.json`: the songs found last time, so the list is there at once.
 - `songs.json`: favourites, and how often and when each song was sung.
 - `queue.json`: the karaoke night queue.
+- `words-not-found.txt`: songs Get words found no words for, so it doesn't ask again for 30 days (delete it to ask again sooner).
 - `Karaoke Player.log`: what was played and anything that went wrong.
 
-Songs inside zips are unpacked to `%TEMP%\Karaoke Player\` while they play, and tidied away when the app closes. Nothing is sent anywhere: Karaoke Player doesn't use the internet.
+Songs inside zips are unpacked to `%TEMP%\Karaoke Player\` while they play, and tidied away when the app closes. The words Get words saves are ordinary `.lrc` files in the words folder you chose, each with an `[audio:...]` line saying which music file it belongs to.
+
+Only **Get words** uses the internet: it sends each song's artist and title to lrclib.net and nothing else. The rest of Karaoke Player works offline.
 
 ## 📝 Changelog
 
