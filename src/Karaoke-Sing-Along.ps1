@@ -168,11 +168,11 @@ function Test-DarkLook {
 }
 $script:Dark = Test-DarkLook
 $script:Palette = if ($script:Dark) {
-    @{ Page = '#14121A'; Card = '#1C1924'; Line = '#2F2A3B'; Ink = '#ECE8F4'; Soft = '#A39DB3'; Accent = '#9D6BFF'; AccentInk = '#FFFFFF'
-       Field = '#120F18'; Hover = '#262232'; Select = '#352A55'; Good = '#4CC38A'; Warn = '#E8A93E'; Bad = '#F07178'; Gold = '#F2B33D'; Band = '#18151F' }
+    @{ Page = '#181014'; Card = '#21161C'; Line = '#3A2830'; Ink = '#F6EAF0'; Soft = '#B49AA6'; Accent = '#F0558E'; AccentInk = '#FFFFFF'
+       Field = '#140D11'; Hover = '#2C1D25'; Select = '#4A2338'; Good = '#4CC38A'; Warn = '#E8A93E'; Bad = '#FF7A7A'; Gold = '#3DD8F0'; Band = '#1C1318' }
 } else {
-    @{ Page = '#F5F3F8'; Card = '#FFFFFF'; Line = '#DCD6E6'; Ink = '#1D1828'; Soft = '#5E5670'; Accent = '#6A3FC8'; AccentInk = '#FFFFFF'
-       Field = '#FFFFFF'; Hover = '#F0EBF8'; Select = '#E2D8F7'; Good = '#1E8A57'; Warn = '#9A5B00'; Bad = '#B3261E'; Gold = '#B7791F'; Band = '#EEEAF4' }
+    @{ Page = '#FBF5F7'; Card = '#FFFFFF'; Line = '#EBD9E0'; Ink = '#26161D'; Soft = '#6E5560'; Accent = '#C2185B'; AccentInk = '#FFFFFF'
+       Field = '#FFFFFF'; Hover = '#FBEEF3'; Select = '#F8D9E5'; Good = '#1E8A57'; Warn = '#9A5B00'; Bad = '#B3261E'; Gold = '#0B8FA8'; Band = '#F5E9EE' }
 }
 $script:BrushConv = New-Object Windows.Media.BrushConverter
 function Get-Brush([string]$Key) { return $script:BrushConv.ConvertFromString($script:Palette[$Key]) }
@@ -521,7 +521,7 @@ function Show-About {
 # ---------------------------------------------------------------------------
 $script:HelpText = @'
 WHAT IT DOES
-Karaoke Sing-Along plays your karaoke files, or your own music with sing-along words, and shows the words big and clear, turning gold as they're sung. It plays four kinds of karaoke file:
+Karaoke Sing-Along plays your karaoke files, or your own music with sing-along words, and shows the words big and clear, lighting up in bright blue as they're sung. It plays four kinds of karaoke file:
 CD+G (also called MP3+G): the words and pictures from karaoke discs, as a .cdg file beside an .mp3 with the same name, or both inside a .zip.
 LRC: a song (.mp3, .m4a, .wav, .wma or .flac) with a .lrc lyrics file of the same name beside it. LRC files with word-by-word times light up word by word; plain ones light up line by line.
 MIDI karaoke: .kar files, and .mid files that have words in them. They play through Windows' own MIDI sound.
@@ -1674,7 +1674,7 @@ $script:StageXaml = @'
 <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" ClipToBounds="True">
   <Grid.Background>
     <RadialGradientBrush GradientOrigin="0.5,0.25" Center="0.5,0.4" RadiusX="0.85" RadiusY="0.95">
-      <GradientStop Color="#2B1752" Offset="0"/><GradientStop Color="#0B0716" Offset="1"/>
+      <GradientStop Color="#3A0B2A" Offset="0"/><GradientStop Color="#0A0510" Offset="1"/>
     </RadialGradientBrush>
   </Grid.Background>
   <Rectangle x:Name="SVideo" Visibility="Collapsed"/>
@@ -1682,19 +1682,19 @@ $script:StageXaml = @'
   <Viewbox Stretch="Uniform">
     <Grid Width="1280" Height="720">
       <StackPanel x:Name="SLyrics" VerticalAlignment="Center" Margin="60,0" Visibility="Collapsed">
-        <Viewbox StretchDirection="DownOnly" Height="62"><TextBlock x:Name="SPrev" FontFamily="Segoe UI" FontSize="40" Foreground="#776E92"/></Viewbox>
-        <TextBlock x:Name="SDots" FontFamily="Segoe UI Symbol" FontSize="34" Foreground="#FFC83D" HorizontalAlignment="Center" Height="58" Margin="0,8,0,0"/>
+        <Viewbox StretchDirection="DownOnly" Height="62"><TextBlock x:Name="SPrev" FontFamily="Segoe UI" FontSize="40" Foreground="#8A7080"/></Viewbox>
+        <TextBlock x:Name="SDots" FontFamily="Segoe UI Symbol" FontSize="34" Foreground="#3DE0F5" HorizontalAlignment="Center" Height="58" Margin="0,8,0,0"/>
         <Viewbox StretchDirection="DownOnly" Height="112"><TextBlock x:Name="SCur" FontFamily="Segoe UI" FontSize="76" FontWeight="SemiBold" Foreground="White"/></Viewbox>
-        <Viewbox StretchDirection="DownOnly" Height="84" Margin="0,14,0,0"><TextBlock x:Name="SNext1" FontFamily="Segoe UI" FontSize="56" Foreground="#E9E4F5"/></Viewbox>
-        <Viewbox StretchDirection="DownOnly" Height="72" Margin="0,6,0,0"><TextBlock x:Name="SNext2" FontFamily="Segoe UI" FontSize="48" Foreground="#A69EBF"/></Viewbox>
+        <Viewbox StretchDirection="DownOnly" Height="84" Margin="0,14,0,0"><TextBlock x:Name="SNext1" FontFamily="Segoe UI" FontSize="56" Foreground="#F3E6EE"/></Viewbox>
+        <Viewbox StretchDirection="DownOnly" Height="72" Margin="0,6,0,0"><TextBlock x:Name="SNext2" FontFamily="Segoe UI" FontSize="48" Foreground="#B79CAA"/></Viewbox>
       </StackPanel>
       <StackPanel x:Name="SCard" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="80,0">
-        <TextBlock x:Name="SCardTop" FontFamily="Segoe UI" FontSize="36" FontWeight="SemiBold" Foreground="#FFC83D" HorizontalAlignment="Center"/>
+        <TextBlock x:Name="SCardTop" FontFamily="Segoe UI" FontSize="36" FontWeight="SemiBold" Foreground="#3DE0F5" HorizontalAlignment="Center"/>
         <Viewbox StretchDirection="DownOnly" MaxWidth="1100" MaxHeight="130" Margin="0,6,0,0"><TextBlock x:Name="SCardTitle" FontFamily="Segoe UI" FontSize="88" FontWeight="SemiBold" Foreground="White"/></Viewbox>
-        <Viewbox StretchDirection="DownOnly" MaxWidth="1100" MaxHeight="70" Margin="0,8,0,0"><TextBlock x:Name="SCardArtist" FontFamily="Segoe UI" FontSize="44" Foreground="#C9C2DA"/></Viewbox>
-        <TextBlock x:Name="SCardBottom" FontFamily="Segoe UI" FontSize="30" Foreground="#A69EBF" HorizontalAlignment="Center" Margin="0,40,0,0"/>
+        <Viewbox StretchDirection="DownOnly" MaxWidth="1100" MaxHeight="70" Margin="0,8,0,0"><TextBlock x:Name="SCardArtist" FontFamily="Segoe UI" FontSize="44" Foreground="#D9C6D0"/></Viewbox>
+        <TextBlock x:Name="SCardBottom" FontFamily="Segoe UI" FontSize="30" Foreground="#B79CAA" HorizontalAlignment="Center" Margin="0,40,0,0"/>
       </StackPanel>
-      <Border x:Name="SBanner" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,26,0,0" CornerRadius="26" Background="#C0140C28" Padding="28,10" Visibility="Collapsed">
+      <Border x:Name="SBanner" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,26,0,0" CornerRadius="26" Background="#C0280A1E" Padding="28,10" Visibility="Collapsed">
         <TextBlock x:Name="SBannerText" FontFamily="Segoe UI" FontSize="30" FontWeight="SemiBold" Foreground="White"/>
       </Border>
     </Grid>
@@ -1702,7 +1702,7 @@ $script:StageXaml = @'
 </Grid>
 '@
 $script:Stages = New-Object System.Collections.ArrayList
-$script:Sung = [Windows.Media.Color]::FromRgb(0xFF, 0xC8, 0x3D)
+$script:Sung = [Windows.Media.Color]::FromRgb(0x3D, 0xE0, 0xF5)
 $script:Unsung = [Windows.Media.Colors]::White
 $script:WipeFont = New-Object Windows.Media.Typeface ((New-Object Windows.Media.FontFamily 'Segoe UI'), [Windows.FontStyles]::Normal, [Windows.FontWeights]::SemiBold, [Windows.FontStretches]::Normal)
 $script:CdgBitmap = New-Object Windows.Media.Imaging.WriteableBitmap 300, 216, 96, 96, ([Windows.Media.PixelFormats]::Bgr32), $null
@@ -2457,7 +2457,7 @@ STYLES
       <!-- Stage, controls and queue -->
       <Grid Grid.Column="2">
         <Grid.RowDefinitions><RowDefinition Height="*" MinHeight="260"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <Border x:Name="StageFrame" CornerRadius="8" ClipToBounds="True" Background="#0B0716" BorderBrush="{Line}" BorderThickness="1">
+        <Border x:Name="StageFrame" CornerRadius="8" ClipToBounds="True" Background="#0A0510" BorderBrush="{Line}" BorderThickness="1">
           <Border x:Name="StageHost" CornerRadius="8"/>
         </Border>
         <Border Grid.Row="1" Style="{StaticResource Card}" Padding="14,10" Margin="0,10,0,0">
