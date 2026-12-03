@@ -10,7 +10,7 @@ Sing along to your karaoke files: CD+G (MP3+G), LRC lyrics with their music, MID
 
 ## ✨ Features
 
-Karaoke Sing-Along is a PowerShell/WPF tool for a karaoke night at home: it plays the karaoke files you already have, or your own music with sing-along words from Get words, and shows the words big and clear, lighting up in bright blue as they're sung.
+Karaoke Sing-Along is a PowerShell/WPF tool for a karaoke night at home: it plays the karaoke files you already have, or your own music with sing-along words from Get words, and shows the words big and clear, lighting up in bright yellow as they're sung.
 
 - **CD+G / MP3+G**: the words and pictures from karaoke discs, as a `.cdg` beside its `.mp3`, or both inside a `.zip`. Drawn the way a karaoke machine draws them.
 - **LRC lyrics with music**: an `.mp3`, `.m4a`, `.wav`, `.wma` or `.flac` with a `.lrc` of the same name. LRC files with word-by-word times light up word by word; plain ones line by line. The line before and the next two lines are shown too, with count-in dots after an instrumental break.
