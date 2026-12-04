@@ -31,7 +31,7 @@ $ErrorActionPreference = 'Stop'
 # The version lives here and in CHANGELOG.md; Build.cmd stops if they disagree.
 # Two-digit minor: 1.00, 1.01 ... 1.10. The release folder is "Karaoke Sing-Along v<version>".
 $script:AppName     = 'Karaoke Sing-Along'
-$script:AppVersion  = '1.00'
+$script:AppVersion  = '1.01'
 $script:Description = 'PowerShell/WPF tool for karaoke and singing along to your own music'
 $script:Copyright   = 'Copyright (c) 2026 Jason Rhodes'
 $script:RepoUrl     = 'https://github.com/jason4bury/Karaoke-Sing-Along'
@@ -533,7 +533,7 @@ Add folder... picks a folder with karaoke files in it (subfolders are read too);
 Song names come from the file names, such as "SF001-01 - Abba - Waterloo": disc and track codes at the front are left out. If your files are named "Title - Artist" instead, change Names to Title - Artist.
 
 FINDING A SONG
-Find shows only the songs with all the words you type (title, artist, type or file name); Clear empties it. Sort puts them in order of artist, title, most sung or type. The tabs show All songs, your Favourites (the star), Recently sung and Sing-along (your own music with words from Get words). Surprise me picks a song at random from the list you're looking at.
+Find shows only the songs with all the words you type (title, artist, type or file name); Clear empties it. Sort puts them in order of artist, title, most sung or type. The tabs show All songs, your Favourites (the star), Recently sung and Sing-along (your own music with words from Get words). Surprise me picks a song at random from the list you're looking at. Show in folder shows the picked song's file in File Explorer.
 
 SINGING
 Sing now (or double-click a song) starts it straight away. Play pauses and carries on; Stop ends the song; the arrows jump 10 seconds back or on, and the bar under the screen goes to any part of the song. The volume slider sets how loud it is.
