@@ -10,6 +10,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 - A saved queue with more than one singer loads again when the app starts. Before, only a queue of one singer came back; with two or more, the queue started empty.
+- Starts in PowerShell 7 as well as Windows PowerShell 5.1. Before, PowerShell 7 stopped at once because the app's built-in song and queue parts were made for Windows PowerShell only.
 
 ## [1.03] - 2026-12-25
 

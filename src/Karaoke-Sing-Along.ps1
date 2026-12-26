@@ -741,7 +741,26 @@ STYLES
 #  reading LRC and MIDI words, drawing CD+G graphics, playing MIDI.
 # ---------------------------------------------------------------------------
 if (-not ('KpCore.Song' -as [type])) {
-    Add-Type -ReferencedAssemblies PresentationCore, PresentationFramework, WindowsBase, System.Xaml, System.IO.Compression, System.IO.Compression.FileSystem, System.Core, System.Web.Extensions -TypeDefinition @'
+    # Windows PowerShell 5.1 (.NET Framework) and PowerShell 7 (.NET) keep these parts in
+    # different assemblies, and .NET has no JavaScriptSerializer, so each gets its own list
+    # and PowerShell 7 compiles the System.Text.Json side of KpCore.Json (CORECLR).
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        # The WPF ones by their full path: by name alone PowerShell 7 picks its small stand-in
+        # copies, which have no ICollectionView and the like.
+        Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml
+        $loaded = [AppDomain]::CurrentDomain.GetAssemblies()
+        $kpRefs = @(foreach ($n in 'PresentationCore', 'PresentationFramework', 'WindowsBase', 'System.Xaml') { ($loaded | Where-Object { $_.GetName().Name -eq $n } | Select-Object -First 1).Location }) +
+            @('System.ObjectModel', 'System.ComponentModel.Primitives', 'System.IO.Compression', 'System.IO.Compression.ZipFile', 'System.Linq', 'System.Collections',
+              'System.Collections.Concurrent', 'System.Collections.NonGeneric', 'System.Net.Requests', 'System.Net.Primitives', 'System.Net.WebClient', 'System.Web.HttpUtility',
+              'System.Text.Json', 'System.Text.RegularExpressions', 'System.Text.Encoding.Extensions', 'System.Runtime.InteropServices', 'System.Runtime.Extensions',
+              'System.Memory', 'System.Threading', 'System.Threading.Thread', 'System.Threading.Tasks', 'System.Diagnostics.Process')
+        # HttpWebRequest still works in .NET, it is only marked old (SYSLIB0014), which Add-Type would treat as an error.
+        $kpDefine = "#define CORECLR`n#pragma warning disable SYSLIB0014`n"
+    } else {
+        $kpRefs = @('PresentationCore', 'PresentationFramework', 'WindowsBase', 'System.Xaml', 'System.IO.Compression', 'System.IO.Compression.FileSystem', 'System.Core', 'System.Web.Extensions')
+        $kpDefine = ''
+    }
+    Add-Type -ReferencedAssemblies $kpRefs -TypeDefinition ($kpDefine + @'
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -811,18 +830,54 @@ public class QueueItem : INotifyPropertyChanged {
     public string What { get { return Song == null ? "" : Song.Title + (string.IsNullOrEmpty(Song.Artist) ? "" : "  ·  " + Song.Artist); } }
 }
 
+/// <summary>JSON for the song list and lrclib answers: JavaScriptSerializer in Windows PowerShell 5.1,
+/// System.Text.Json in PowerShell 7 (which has no JavaScriptSerializer). Values come back as
+/// string, long, double, bool or null either way.</summary>
+public static class Json {
+#if CORECLR
+    public static string Write(List<Dictionary<string, object>> rows) { return System.Text.Json.JsonSerializer.Serialize(rows); }
+    public static List<Dictionary<string, object>> ReadRows(string json) {
+        var list = new List<Dictionary<string, object>>();
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        using (var doc = System.Text.Json.JsonDocument.Parse(json)) {
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array) return null;
+            foreach (var e in doc.RootElement.EnumerateArray()) {
+                if (e.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+                var d = new Dictionary<string, object>();
+                foreach (var p in e.EnumerateObject()) d[p.Name] = Value(p.Value);
+                list.Add(d);
+            }
+        }
+        return list;
+    }
+    static object Value(System.Text.Json.JsonElement v) {
+        switch (v.ValueKind) {
+            case System.Text.Json.JsonValueKind.String: return v.GetString();
+            case System.Text.Json.JsonValueKind.Number: long l; if (v.TryGetInt64(out l)) return l; return v.GetDouble();
+            case System.Text.Json.JsonValueKind.True: return true;
+            case System.Text.Json.JsonValueKind.False: return false;
+            case System.Text.Json.JsonValueKind.Null: case System.Text.Json.JsonValueKind.Undefined: return null;
+            default: return v.GetRawText();
+        }
+    }
+#else
+    static System.Web.Script.Serialization.JavaScriptSerializer Js() { return new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = int.MaxValue }; }
+    public static string Write(List<Dictionary<string, object>> rows) { return Js().Serialize(rows); }
+    public static List<Dictionary<string, object>> ReadRows(string json) { return Js().Deserialize<List<Dictionary<string, object>>>(json); }
+#endif
+}
+
 /// <summary>Saves and loads the song list quickly (a big library can hold tens of thousands of songs).</summary>
 public static class Store {
-    static System.Web.Script.Serialization.JavaScriptSerializer Js() { return new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = int.MaxValue }; }
     public static void SaveLibrary(string path, IEnumerable<Song> songs) {
         var rows = songs.Select(s => new Dictionary<string, object> { { "Title", s.Title }, { "Artist", s.Artist }, { "Kind", s.Kind }, { "Media", s.Media },
             { "Words", s.Words }, { "Zip", s.Zip }, { "ZipLength", s.ZipLength }, { "ZipTicks", s.ZipTicks } }).ToList();
-        File.WriteAllText(path, Js().Serialize(rows), new UTF8Encoding(false));
+        File.WriteAllText(path, Json.Write(rows), new UTF8Encoding(false));
     }
     public static List<Song> LoadLibrary(string path) {
         var list = new List<Song>();
         if (!File.Exists(path)) return list;
-        var rows = Js().Deserialize<List<Dictionary<string, object>>>(File.ReadAllText(path, Encoding.UTF8));
+        var rows = Json.ReadRows(File.ReadAllText(path, Encoding.UTF8));
         if (rows == null) return list;
         foreach (var r in rows) {
             Song s = new Song { Title = S(r, "Title"), Artist = S(r, "Artist"), Kind = S(r, "Kind"), Media = S(r, "Media"), Words = S(r, "Words"), Zip = S(r, "Zip"), ZipLength = L(r, "ZipLength"), ZipTicks = L(r, "ZipTicks") };
@@ -1219,7 +1274,7 @@ public class WordsFetcher {
 
     /// <summary>The best synced words in an lrclib search result: same artist and title, about the same length.</summary>
     public static string Pick(string json, string artist, string title, string album, double secs) {
-        var rows = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<List<Dictionary<string, object>>>(json);
+        var rows = Json.ReadRows(json);
         if (rows == null) return null;
         string na = Norm(artist), nt = Norm(Regex.Replace(title, @"\s*[\(\[].*?[\)\]]", "")), nl = Norm(album);
         if (nt.Length == 0) nt = Norm(title);
@@ -1705,7 +1760,7 @@ public static class Midi {
     }
 }
 }
-'@
+'@)
 }
 #endregion CORE
 
