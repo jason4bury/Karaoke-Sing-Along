@@ -31,7 +31,7 @@ $ErrorActionPreference = 'Stop'
 # The version lives here and in CHANGELOG.md; Build.cmd stops if they disagree.
 # Two-digit minor: 1.00, 1.01 ... 1.10. The release folder is "Karaoke Sing-Along v<version>".
 $script:AppName     = 'Karaoke Sing-Along'
-$script:AppVersion  = '1.03'
+$script:AppVersion  = '1.04'
 $script:Description = 'PowerShell/WPF tool for karaoke and singing along to your own music'
 $script:Copyright   = 'Copyright (c) 2026 Jason Rhodes'
 $script:RepoUrl     = 'https://github.com/jason4bury/Karaoke-Sing-Along'
@@ -1820,7 +1820,11 @@ function Read-Queue {
     $script:Queue.Clear()
     if (-not (Test-Path -LiteralPath $script:QueuePath)) { return }
     try {
-        foreach ($r in @(Get-Content -LiteralPath $script:QueuePath -Raw -Encoding UTF8 | ConvertFrom-Json)) {
+        # Windows PowerShell 5.1 hands a JSON array down the pipe as ONE item, so
+        # @(... | ConvertFrom-Json) would hold a single array and every singer
+        # after the first was lost. Keep it in a variable first, then go through it.
+        $rows = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $script:QueuePath -Raw -Encoding UTF8)
+        foreach ($r in @($rows)) {
             $s = $script:ByKey[[string]$r.Key]
             if ($s) { $q = New-Object KpCore.QueueItem; $q.Singer = [string]$r.Singer; $q.Song = $s; $script:Queue.Add($q) }
         }

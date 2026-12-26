@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.04] - 2026-12-26
+
+### Fixed
+- A saved queue with more than one singer loads again when the app starts. Before, only a queue of one singer came back; with two or more, the queue started empty.
+
 ## [1.03] - 2026-12-25
 
 ### Changed
