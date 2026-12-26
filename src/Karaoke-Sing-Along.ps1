@@ -31,7 +31,7 @@ $ErrorActionPreference = 'Stop'
 # The version lives here and in CHANGELOG.md; Build.cmd stops if they disagree.
 # Two-digit minor: 1.00, 1.01 ... 1.10. The release folder is "Karaoke Sing-Along v<version>".
 $script:AppName     = 'Karaoke Sing-Along'
-$script:AppVersion  = '1.04'
+$script:AppVersion  = '1.05'
 $script:Description = 'PowerShell/WPF tool for karaoke and singing along to your own music'
 $script:Copyright   = 'Copyright (c) 2026 Jason Rhodes'
 $script:RepoUrl     = 'https://github.com/jason4bury/Karaoke-Sing-Along'
@@ -313,7 +313,7 @@ function Test-DarkLook {
         'Dark' { return $true }
         'System' {
             try { return ([int](Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name AppsUseLightTheme -ErrorAction Stop).AppsUseLightTheme -eq 0) }
-            catch { return $false }
+            catch { return $false }  # no Windows look setting saved: use the light look
         }
         default { return $false }
     }
@@ -970,7 +970,7 @@ public class Scanner {
         }
         foreach (var g in groups) {
             if (Stop) return;
-            try { Add(g.Key, g.Value); } catch { }
+            try { Add(g.Key, g.Value); } catch { /* one song that will not go in: skip it */ }
         }
         string[] subs;
         try { subs = Directory.GetDirectories(dir); } catch { return; }
@@ -1075,7 +1075,7 @@ public static class Tags {
                 if (artist.Length == 0) artist = albumArtist;
                 if (seconds <= 0 && path.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase)) seconds = Mp3Seconds(fs, audioStart, v1);
             }
-        } catch { }
+        } catch { /* unreadable tags: keep the file-name details */ }
     }
 
     static void Frames(byte[] tag, int len, int ver, bool ext, ref string artist, ref string title, ref string album, ref string albumArtist, ref double seconds) {
@@ -1177,7 +1177,7 @@ public class WordsFetcher {
     }
 
     void Run(string musicDir) {
-        try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; } catch { }
+        try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; } catch { /* TLS 1.2 already on */ }
         Directory.CreateDirectory(wordsDir);
         Current = "Reading the words you already have...";
         var have = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1289,7 +1289,7 @@ public class WordsFetcher {
             if (!(ra.Contains(na) || na.Contains(ra)) || ra.Length == 0) continue;
             if (!(rt.Contains(nt) || nt.Contains(rt)) || rt.Length == 0) continue;
             double dur = 0;
-            try { if (r.TryGetValue("duration", out o) && o != null) dur = Convert.ToDouble(o, CultureInfo.InvariantCulture); } catch { }
+            try { if (r.TryGetValue("duration", out o) && o != null) dur = Convert.ToDouble(o, CultureInfo.InvariantCulture); } catch { /* no usable length: match on names only */ }
             double score = 0;
             if (secs > 0 && dur > 0) { double d = Math.Abs(dur - secs); if (d > 8) continue; score += d; }
             if (rt != nt) score += 5;
@@ -1341,16 +1341,16 @@ public class WordsFetcher {
                     string[] p = l.Split('\t'); DateTime t;
                     if (p.Length == 2 && DateTime.TryParseExact(p[0], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out t)) d[p[1]] = t;
                 }
-        } catch { }
+        } catch { /* no list yet, or unreadable: start a new one */ }
         return d;
     }
 
     void SaveMisses(Dictionary<string, DateTime> d) {
-        try { File.WriteAllLines(missesPath, d.Where(k => (DateTime.Now - k.Value).TotalDays < 30).Select(k => k.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "\t" + k.Key), new UTF8Encoding(false)); } catch { }
+        try { File.WriteAllLines(missesPath, d.Where(k => (DateTime.Now - k.Value).TotalDays < 30).Select(k => k.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "\t" + k.Key), new UTF8Encoding(false)); } catch { /* only a reminder list: asks again next time */ }
     }
 
     /// <summary>Forget the songs it couldn't find, so the next Get words asks again.</summary>
-    public static void ForgetMisses(string path) { try { if (File.Exists(path)) File.Delete(path); } catch { } }
+    public static void ForgetMisses(string path) { try { if (File.Exists(path)) File.Delete(path); } catch { /* best effort: the file may already be gone */ } }
 }
 
 public static class Names {
@@ -1435,7 +1435,7 @@ public static class Lyrics {
                 if (!m.Success) continue;
                 if (m.Groups[1].Value.ToLowerInvariant() == "ti") title = m.Groups[2].Value.Trim(); else artist = m.Groups[2].Value.Trim();
             }
-        } catch { }
+        } catch { /* unreadable words file: no title or artist from it */ }
     }
 
     /// <summary>The music file an LRC from Get words belongs to (its [audio:] tag), or "".</summary>
@@ -1445,7 +1445,7 @@ public static class Lyrics {
                 Match m = Regex.Match(l.Trim(), @"^\[audio:(.*)\]$", RegexOptions.IgnoreCase);
                 if (m.Success) return m.Groups[1].Value.Trim();
             }
-        } catch { }
+        } catch { /* unreadable words file: no song named in it */ }
         return "";
     }
 
@@ -1749,14 +1749,14 @@ public static class Midi {
         return len;
     }
     public static void Play(double fromMs) { if (open) Send("play kpmidi from " + ((long)Math.Max(0, fromMs)).ToString(CultureInfo.InvariantCulture)); }
-    public static void Pause() { if (open) { try { Send("pause kpmidi"); } catch { } } }
+    public static void Pause() { if (open) { try { Send("pause kpmidi"); } catch { /* already stopped */ } } }
     public static double Position { get { if (!open) return 0; double p; double.TryParse(Send("status kpmidi position"), NumberStyles.Any, CultureInfo.InvariantCulture, out p); return p; } }
     public static string Mode { get { return open ? Send("status kpmidi mode") : "closed"; } }
-    public static void Close() { if (open) { try { Send("close kpmidi"); } catch { } open = false; } }
+    public static void Close() { if (open) { try { Send("close kpmidi"); } catch { /* already closed */ } open = false; } }
     public static void SetVolume(double v) {
         uint lv = (uint)(Math.Max(0, Math.Min(1, v)) * 0xFFFF);
         uint both = lv | (lv << 16);
-        try { int n = midiOutGetNumDevs(); for (int i = 0; i < n; i++) midiOutSetVolume((IntPtr)i, both); midiOutSetVolume((IntPtr)(-1), both); } catch { }
+        try { int n = midiOutGetNumDevs(); for (int i = 0; i < n; i++) midiOutSetVolume((IntPtr)i, both); midiOutSetVolume((IntPtr)(-1), both); } catch { /* no MIDI device: volume stays as it is */ }
     }
 }
 }
