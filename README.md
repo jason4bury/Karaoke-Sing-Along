@@ -6,7 +6,7 @@
 
 Sing along to your karaoke files: CD+G (MP3+G), LRC lyrics with their music, MIDI karaoke and karaoke videos, or to your own music with free timed words from LRCLIB, with a singers queue and a full-screen sing screen.
 
-![Version](https://img.shields.io/badge/version-v1.05-blue) ![Platform](https://img.shields.io/badge/platform-Windows-0078D6) ![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE) ![Licence](https://img.shields.io/badge/licence-MIT-green) ![Last commit](https://img.shields.io/github/last-commit/jason4bury/Karaoke-Sing-Along)
+![Version](https://img.shields.io/badge/version-v1.06-blue) ![Platform](https://img.shields.io/badge/platform-Windows-0078D6) ![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE) ![Licence](https://img.shields.io/badge/licence-MIT-green) ![Last commit](https://img.shields.io/github/last-commit/jason4bury/Karaoke-Sing-Along)
 
 ## ✨ Features
 

@@ -31,7 +31,7 @@ $ErrorActionPreference = 'Stop'
 # The version lives here and in CHANGELOG.md; Build.cmd stops if they disagree.
 # Two-digit minor: 1.00, 1.01 ... 1.10. The release folder is "Karaoke Sing-Along v<version>".
 $script:AppName     = 'Karaoke Sing-Along'
-$script:AppVersion  = '1.05'
+$script:AppVersion  = '1.06'
 $script:Description = 'PowerShell/WPF tool for karaoke and singing along to your own music'
 $script:Copyright   = 'Copyright (c) 2026 Jason Rhodes'
 $script:RepoUrl     = 'https://github.com/jason4bury/Karaoke-Sing-Along'
@@ -672,65 +672,141 @@ function Show-About {
 #  Help
 # ---------------------------------------------------------------------------
 $script:HelpText = @'
-WHAT IT DOES
+=== Getting started
+## What it does
 Karaoke Sing-Along plays your karaoke files, or your own music with sing-along words, and shows the words big and clear, lighting up in bright yellow as they're sung. It plays four kinds of karaoke file:
-CD+G (also called MP3+G): the words and pictures from karaoke discs, as a .cdg file beside an .mp3 with the same name, or both inside a .zip.
-LRC: a song (.mp3, .m4a, .wav, .wma or .flac) with a .lrc lyrics file of the same name beside it. LRC files with word-by-word times light up word by word; plain ones light up line by line.
-MIDI karaoke: .kar files, and .mid files that have words in them. They play through Windows' own MIDI sound.
-Karaoke videos: .mp4, .m4v, .mkv, .avi, .wmv and .mov files (the words are already in the picture).
-It also lets you sing along with the songs in your own music: see SING-ALONG below.
+- CD+G (also called MP3+G): the words and pictures from karaoke discs, as a .cdg file beside an .mp3 with the same name, or both inside a .zip.
+- LRC: a song (.mp3, .m4a, .wav, .wma or .flac) with a .lrc lyrics file of the same name beside it. LRC files with word-by-word times light up word by word; plain ones light up line by line.
+- MIDI karaoke: .kar files, and .mid files that have words in them. They play through Windows' own MIDI sound.
+- Karaoke videos: .mp4, .m4v, .mkv, .avi, .wmv and .mov files (the words are already in the picture).
+It also lets you sing along with the songs in your own music: see the Sing-along page.
+## Setting up
+- Add folder... picks a folder with karaoke files in it (subfolders are read too); add as many as you like, and Remove folder takes one off the list (the files aren't touched).
+- Look again reads the folders again after you've added songs.
+- Song names come from the file names, such as "SF001-01 - Abba - Waterloo": disc and track codes at the front are left out. If your files are named "Title - Artist" instead, change Names to Title - Artist.
 
-SETTING UP
-Add folder... picks a folder with karaoke files in it (subfolders are read too); add as many as you like, and Remove folder takes one off the list (the files aren't touched). Look again reads the folders again after you've added songs.
-Song names come from the file names, such as "SF001-01 - Abba - Waterloo": disc and track codes at the front are left out. If your files are named "Title - Artist" instead, change Names to Title - Artist.
-
-FINDING A SONG
-Find shows only the songs with all the words you type (title, artist, type or file name); Clear empties it. Sort puts them in order of artist, title, most sung or type. The tabs show All songs, your Favourites (the star), Recently sung and Sing-along (your own music with words from Get words). Surprise me picks a song at random from the list you're looking at. Show in folder shows the picked song's file in File Explorer.
-
-SINGING
-Sing now (or double-click a song) starts it straight away. Play pauses and carries on; Stop ends the song; −10 s and +10 s jump 10 seconds back or on, and the bar under the screen goes to any part of the song. The volume slider sets how loud it is.
-If the words light up a little too late or too early, Words sooner and Words later move them 0.2 seconds at a time (or press ] and [); it's remembered for that song. Words with only line times (most from Get words) light up a line at a time at a guessed speed, so they can't follow the singer exactly; words with word times light up word by word.
-Keys: Space pauses and plays, Left and Right jump 10 seconds, ] and [ move the words sooner or later, F11 opens or closes the sing screen.
-
-KARAOKE NIGHT
-Add to queue... asks who's singing (names you've used before are a click away) and puts them in the queue. Play next starts the singer at the top; when a song ends the screen shows who's next. Tick "Start the next song by itself" and it starts 10 seconds later on its own. Up and Down change the order, Remove takes one out, and Clear queue empties it. The queue is kept if you close the app.
-
-SING-ALONG
-Get words... finds the timed words for the songs in your own music, so you can sing along with the original singers (their voices stay in). The words come free from lrclib.net, which needs the internet; nothing else in the app does.
-The first time, it asks where to keep the words: they go in a folder of their own (Music\Karaoke Words unless you pick another), never beside your music, and your music files are only read, never changed. Then pick your music folder.
-It reads each song's artist and title from its tags (or from its file name, or from Artist\Album folders), and saves the words as "Artist - Title.lrc" in a folder for each artist. Each one remembers which music file it belongs to, so the song shows in the Sing-along tab with a SING badge.
-Songs it has words for already are skipped, and songs with no words on lrclib.net are skipped for 30 days. If you move your music, run Get words again and it finds the new places. Stop ends it at any time; next time it carries on where it stopped.
-
-SING SCREEN
+=== Singing
+## Finding a song
+- Find shows only the songs with all the words you type (title, artist, type or file name); Clear empties it.
+- Sort puts them in order of artist, title, most sung or type.
+- The tabs show All songs, your Favourites (the star), Recently sung and Sing-along (your own music with words from Get words).
+- Surprise me picks a song at random from the list you're looking at.
+- Show in folder shows the picked song's file in File Explorer.
+## Singing
+- Sing now (or double-click a song) starts it straight away.
+- Play pauses and carries on; Stop ends the song.
+- −10 s and +10 s jump 10 seconds back or on, and the bar under the screen goes to any part of the song.
+- The volume slider sets how loud it is.
+## Words too early or too late
+If the words light up a little too late or too early, Words sooner and Words later move them 0.2 seconds at a time (or press ] and [); it's remembered for that song.
+Words with only line times (most from Get words) light up a line at a time at a guessed speed, so they can't follow the singer exactly; words with word times light up word by word.
+## Sing screen
 Sing screen shows the words full screen on a second screen or TV (or on this screen if there's only one), so the singer sees only the words. Esc or a double-click closes it.
+## Keys
+- Space pauses and plays.
+- Left and Right jump 10 seconds.
+- ] and [ move the words sooner or later.
+- F11 opens or closes the sing screen.
 
-LOOK
+=== Karaoke night
+## The queue
+- Add to queue... asks who's singing (names you've used before are a click away) and puts them in the queue.
+- Play next starts the singer at the top; when a song ends the screen shows who's next.
+- Tick "Start the next song by itself" and it starts 10 seconds later on its own.
+- Up and Down change the order, Remove takes one out, and Clear queue empties it.
+The queue is kept if you close the app.
+
+=== Sing-along
+## Get words
+Get words... finds the timed words for the songs in your own music, so you can sing along with the original singers (their voices stay in). The words come free from lrclib.net, which needs the internet; nothing else in the app does.
+1. The first time, it asks where to keep the words: they go in a folder of their own (Music\Karaoke Words unless you pick another), never beside your music, and your music files are only read, never changed.
+2. Then pick your music folder.
+## How it works
+- It reads each song's artist and title from its tags (or from its file name, or from Artist\Album folders), and saves the words as "Artist - Title.lrc" in a folder for each artist.
+- Each one remembers which music file it belongs to, so the song shows in the Sing-along tab with a SING badge.
+- Songs it has words for already are skipped, and songs with no words on lrclib.net are skipped for 30 days.
+- If you move your music, run Get words again and it finds the new places.
+- Stop ends it at any time; next time it carries on where it stopped.
+
+=== More
+## Look
 The Look button switches between Light, Dark and the same as Windows, from the next start. The singing screen is always dark.
 '@
 
 function Show-Help {
+    <# Help, one page per topic (buttons along the top). -Topic opens a page, such as More. #>
+    param([string]$Topic = 'Getting started', $Owner = $script:Window)
     $x = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Width="700" Height="640" ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
-        FontFamily="Segoe UI" FontSize="13.5" Background="{Card}" Foreground="{Ink}">
+        Width="1100" Height="880" ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
+        FontFamily="Segoe UI" FontSize="14.5" Background="{Card}" Foreground="{Ink}">
   <Window.Resources>
 STYLES
   </Window.Resources>
-  <DockPanel Margin="22,18,22,16">
+  <DockPanel Margin="24,18,24,16">
+    <WrapPanel x:Name="HelpTabs" DockPanel.Dock="Top" Margin="0,0,0,14"/>
     <Button x:Name="HelpClose" DockPanel.Dock="Bottom" Content="Close" HorizontalAlignment="Right" MinWidth="80" Margin="0,14,0,0" IsCancel="True" IsDefault="True"/>
-    <ScrollViewer VerticalScrollBarVisibility="Auto"><TextBlock x:Name="HelpText" TextWrapping="Wrap" LineHeight="21" Margin="0,0,10,0"/></ScrollViewer>
+    <Border BorderBrush="{Line}" BorderThickness="0,1,0,0" Padding="0,10,0,0">
+      <ScrollViewer x:Name="HelpScroll" VerticalScrollBarVisibility="Auto"><StackPanel x:Name="HelpHost" Margin="0,0,14,0" MaxWidth="880" HorizontalAlignment="Left"/></ScrollViewer>
+    </Border>
   </DockPanel>
 </Window>
 '@.Replace('STYLES', $script:Styles)
-    $w = New-XamlWindow $x $script:Window
+    $w = New-XamlWindow $x $Owner
     $w.Title = "$script:AppName Help"
-    $tb = $w.FindName('HelpText')
+    $pages = [ordered]@{}
+    $name = ''
     foreach ($line in ($script:HelpText -split "`r?`n")) {
-        if ($tb.Inlines.Count) { $tb.Inlines.Add((New-Object Windows.Documents.LineBreak)) }
-        $run = New-Object Windows.Documents.Run $line
-        if ($line -cmatch '^[A-Z][A-Z ?-]+$') { $run.FontWeight = 'SemiBold'; $run.Foreground = Get-Brush 'Accent' }
-        $tb.Inlines.Add($run)
+        if ($line -match '^=== (.+)$') { $name = $Matches[1]; $pages[$name] = New-Object System.Collections.Generic.List[string]; continue }
+        if ($name) { $pages[$name].Add($line) }
     }
+    $state = @{ Window = $w; Pages = $pages; Host = $w.FindName('HelpHost'); Scroll = $w.FindName('HelpScroll'); Tabs = $w.FindName('HelpTabs'); Buttons = @{} }
+    $state.Show = {
+        param($st, [string]$Page)
+        $hostPanel = $st.Host
+        $hostPanel.Children.Clear()
+        foreach ($k in $st.Buttons.Keys) {
+            $b = $st.Buttons[$k]
+            if ($k -eq $Page) { $b.Style = $st.Window.FindResource('Accent') } else { $b.ClearValue([Windows.FrameworkElement]::StyleProperty) }
+        }
+        $title = New-Object Windows.Controls.TextBlock
+        $title.Text = $Page; $title.FontSize = 22; $title.FontWeight = 'SemiBold'; $title.Margin = '0,0,0,4'
+        [void]$hostPanel.Children.Add($title)
+        foreach ($line in $st.Pages[$Page]) {
+            if (-not $line.Trim()) { continue }
+            $tb = New-Object Windows.Controls.TextBlock
+            $tb.TextWrapping = 'Wrap'; $tb.LineHeight = 22
+            if ($line -match '^## (.+)$') {
+                $tb.Text = $Matches[1]; $tb.FontWeight = 'SemiBold'; $tb.FontSize = 16; $tb.Foreground = Get-Brush 'Accent'; $tb.Margin = '0,16,0,6'
+                [void]$hostPanel.Children.Add($tb); continue
+            }
+            $mark = ''
+            if ($line -match '^(\d+)\. (.+)$') { $mark = "$($Matches[1])."; $line = $Matches[2] }
+            elseif ($line -match '^- (.+)$') { $mark = [string][char]0x2022; $line = $Matches[1] }
+            if ($mark) {
+                $row = New-Object Windows.Controls.DockPanel
+                $row.Margin = '6,2,0,4'
+                $m = New-Object Windows.Controls.TextBlock
+                $m.Text = $mark; $m.Width = 26; $m.Foreground = Get-Brush 'Accent'; $m.FontWeight = 'SemiBold'; $m.LineHeight = 22
+                [Windows.Controls.DockPanel]::SetDock($m, 'Left')
+                $tb.Text = $line
+                [void]$row.Children.Add($m); [void]$row.Children.Add($tb)
+                [void]$hostPanel.Children.Add($row); continue
+            }
+            $tb.Text = $line; $tb.Margin = '0,0,0,6'
+            [void]$hostPanel.Children.Add($tb)
+        }
+        $st.Scroll.ScrollToTop()
+    }
+    foreach ($p in $pages.Keys) {
+        $b = New-Object Windows.Controls.Button
+        $b.Content = $p; $b.Margin = '0,0,8,8'; $b.MinWidth = 90; $b.Tag = @{ St = $state; Page = $p }
+        $b.Add_Click({ & $this.Tag.St.Show $this.Tag.St $this.Tag.Page })
+        $state.Buttons[$p] = $b
+        [void]$state.Tabs.Children.Add($b)
+    }
+    if (-not $pages.Contains($Topic)) { $Topic = @($pages.Keys)[0] }
+    & $state.Show $state $Topic
     $w.FindName('HelpClose').Add_Click({ [Windows.Window]::GetWindow($this).Close() })
     [void]$w.ShowDialog()
 }
